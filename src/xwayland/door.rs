@@ -1,16 +1,3 @@
-//! The X display programs are given (DISPLAY): wayluck's own sockets, its
-//! front door. Xwayland starts when the first X program knocks; until it's
-//! ready, programs wait at the door. Then each connection is passed through
-//! to Xwayland, a thread each way, file descriptors and all (shared memory
-//! and GPU buffers go by them). What programs send is read on the way
-//! (requests), and what it tells wayluck comes back to it.
-//!
-//! The door is the only way in: Xwayland lets in only connections with a
-//! cookie (MIT-MAGIC-COOKIE-1), and only the door has it. Xwayland reads
-//! it from a file in memory (a memfd) only it is given, and each program's
-//! connection is given it at its setup. Requests that would let others in
-//! the door's way are turned down.
-
 use super::requests::{Heard, Known, Requests, u16_at};
 use crate::Wayluck;
 use rustix::net::{

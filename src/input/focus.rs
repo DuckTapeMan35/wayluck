@@ -1,10 +1,4 @@
-//! What has the keyboard: a Wayland surface, or an X window. An X window
-//! needs more than its surface's wl_keyboard.enter: its X client is told
-//! too (X input focus, or WM_TAKE_FOCUS), by smithay's X11Surface. Leaving
-//! takes X input focus away again, so no X window has it while a Wayland
-//! one has the keyboard.
-
-use crate::{Wayluck, layers, windows::WindowId};
+use crate::{Wayluck, entities::WindowId, layers};
 use smithay::{
     backend::input::{InputTime, KeyState},
     desktop::PopupKind,

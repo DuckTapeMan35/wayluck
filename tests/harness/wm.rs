@@ -1,9 +1,3 @@
-//! A window manager for tests: it shows one scene on the first output,
-//! places every window it hears of at the same rectangle in it, and
-//! focuses it. It offers that scene to the picker, as a workspace.
-//! It records what wayluck tells it, and does what a test asks
-//! (close a window, make it fullscreen). It runs on a thread of its own.
-
 use super::{Session, wait_for};
 use std::{
     os::unix::net::UnixStream,
@@ -37,106 +31,76 @@ mod protocol {
     wayland_scanner::generate_client_code!("protocol/wayluck-wm-unstable-v1.xml");
 }
 use protocol::{
+    wayluck_wm_effects_v1::{self, WayluckWmEffectsV1},
     wayluck_wm_layer_v1::{self, WayluckWmLayerV1},
     wayluck_wm_manager_v1::{self, WayluckWmManagerV1},
     wayluck_wm_output_v1::{self, WayluckWmOutputV1},
     wayluck_wm_scene_v1::{self, WayluckWmSceneV1},
+    wayluck_wm_seat_v1::{self, WayluckWmSeatV1},
     wayluck_wm_transaction_v1::{self, WayluckWmTransactionV1},
     wayluck_wm_window_v1::{self, WayluckWmWindowV1},
     wayluck_wm_workspace_v1::{self, WayluckWmWorkspaceV1},
 };
 
-/// A window to place: its id, where (x, y, width, height), and whether
-/// instantly.
 pub type Placing = (u32, (i32, i32, i32, i32), bool);
 
-/// Changes to make in a transaction.
 type Build = Box<dyn FnOnce(&WayluckWmTransactionV1) + Send>;
 
-/// A window manager's workspaces, by name.
 type Workspaces = Arc<Mutex<Vec<(String, WayluckWmWorkspaceV1)>>>;
 
-/// Where it places every window, in its scene (x, y, width, height).
 pub const PLACE: (i32, i32, i32, i32) = (100, 100, 400, 300);
 
-/// What it's heard of a window.
 #[derive(Clone, Debug, Default)]
 pub struct Heard {
-    /// wayluck's id for it.
     pub id: u32,
     pub title: String,
     pub app_id: String,
-    /// The workspaces it’s been asked to be on, by name (None: all)
     pub workspace_requests: Vec<Option<String>>,
-    /// Its parent's id, if it has one.
     pub parent: Option<u32>,
-    /// min width, min height, max width, max height (0: no limit).
     pub size_hints: Option<[i32; 4]>,
-    /// Each fullscreen_request (true) and unfullscreen_request (false).
     pub fullscreen_requests: Vec<bool>,
-    /// The kind it's said to be (the protocol's value), once it's told.
     pub kind: Option<u32>,
-    /// Its hints (the protocol's bits), once it's told.
     pub hints: Option<u32>,
-    /// Whether it wants attention, once it's told.
     pub attention: Option<bool>,
-    /// How many times it's asked to be brought forward.
     pub activate_requests: usize,
-    /// How many dones it's had.
     pub dones: usize,
-    /// What it had been told at its first done (without this).
     pub at_first_done: Option<Box<Heard>>,
     pub closed: bool,
 }
 
-/// What it's heard of an output.
 #[derive(Clone, Debug, Default)]
 pub struct HeardOutput {
     pub name: String,
-    /// Where it is (x, y, width, height).
     pub geometry: Option<(i32, i32, i32, i32)>,
-    /// It's gone.
     pub removed: bool,
-    /// Its object, to put workspaces on it.
-    proxy: Option<WayluckWmOutputV1>,
-    /// Its object's id, to tell outputs apart.
     object: u32,
+    proxy: Option<WayluckWmOutputV1>,
 }
 
-/// What it's heard of a layer surface.
 #[derive(Clone, Debug, Default)]
 pub struct HeardLayer {
     pub namespace: String,
-    /// Its layer (the protocol's value), once it's told.
     pub layer: Option<u32>,
-    /// It's on an output the window manager knows.
     pub on_output: bool,
     pub dones: usize,
     pub closed: bool,
 }
 
-/// What it's been told so far.
 #[derive(Default)]
 struct Log {
     ready: bool,
+    seat: Option<WayluckWmSeatV1>,
+    effects: Option<WayluckWmEffectsV1>,
     windows: Vec<Heard>,
-    /// New windows are left for the test to place.
     unplaced: bool,
-    /// Transactions wayluck refused.
+    applied: usize,
     failed: usize,
-    /// Workspaces the user chose to share.
     shared: usize,
-    /// What its outputs leave windows (x, y, width, height): the last heard.
     usable: Option<(i32, i32, i32, i32)>,
-    /// Outputs, as heard of.
-    outputs: Vec<HeardOutput>,
-    /// Layer surfaces, as heard of.
     layers: Vec<HeardLayer>,
-    /// The workspaces asked to be shown, by name, in order
+    outputs: Vec<HeardOutput>,
     workspaces_asked: Vec<String>,
-    /// Transactions committed and not answered yet: the next waits for none.
     unanswered: u32,
-    /// Changes from wayluck's events that wait for it (made in one, then).
     later: Vec<Build>,
 }
 
@@ -148,13 +112,10 @@ pub struct Wm {
     manager: WayluckWmManagerV1,
     layers: Arc<Mutex<Vec<WayluckWmLayerV1>>>,
     workspaces: Workspaces,
-    /// Its one scene.
     scene: WayluckWmSceneV1,
 }
 
 impl Wm {
-    /// Bound as session's window manager, once wayluck has told it
-    /// everything there is (ready).
     pub fn start(session: &Session) -> Wm {
         let stream = UnixStream::connect(session.dir().join(&session.wayland_display)).unwrap();
         let conn = Connection::from_socket(stream).unwrap();
@@ -196,7 +157,6 @@ impl Wm {
         wm
     }
 
-    /// The window titled so, once it's heard of it.
     pub fn window(&self, title: &str) -> Heard {
         wait_for(
             || {
@@ -207,7 +167,6 @@ impl Wm {
         )
     }
 
-    /// What it's heard of window id, once f is true of it.
     pub fn wait_for(&self, id: u32, what: &str, f: impl Fn(&Heard) -> bool) -> Heard {
         wait_for(
             || {
@@ -218,8 +177,6 @@ impl Wm {
         )
     }
 
-    /// A transaction built by build, committed once the last one is
-    /// answered: wayluck refuses one sooner.
     fn send(&self, build: impl FnOnce(&WayluckWmTransactionV1)) {
         let mut log = wait_for(
             || {
@@ -233,27 +190,28 @@ impl Wm {
         self.conn.flush().unwrap();
     }
 
-    /// The titles of the windows it's heard of, so far.
     pub fn titles(&self) -> Vec<String> {
         let log = self.log.lock().unwrap();
         log.windows.iter().map(|w| w.title.clone()).collect()
     }
 
-    /// Transactions wayluck refused, so far.
+    pub fn applied(&self) -> usize {
+        self.log.lock().unwrap().applied
+    }
+
     pub fn failed(&self) -> usize {
         self.log.lock().unwrap().failed
     }
 
-    /// What its output leaves windows, once it's heard (x, y, width, height).
     pub fn usable(&self) -> Option<(i32, i32, i32, i32)> {
         self.log.lock().unwrap().usable
     }
 
-    /// The output called name, once it's heard where it is.
     pub fn output(&self, name: &str) -> HeardOutput {
         wait_for(
             || {
                 let log = self.log.lock().unwrap();
+                // The last of that name: one that came back is another.
                 (log.outputs.iter().rev())
                     .find(|o| o.name == name && o.geometry.is_some())
                     .cloned()
@@ -262,16 +220,6 @@ impl Wm {
         )
     }
 
-    /// Make a virtual output, width by height, modelled on nothing. Kept
-    /// as long as the window manager is.
-    pub fn virtual_output(&self, width: i32, height: i32) {
-        let _kept = self
-            .manager
-            .virtual_output(width, height, None, 60_000, &self.qh, ());
-        self.conn.flush().unwrap();
-    }
-
-    /// The layer surface called namespace, once it's all heard (its first done).
     pub fn layer(&self, namespace: &str) -> HeardLayer {
         wait_for(
             || {
@@ -286,7 +234,6 @@ impl Wm {
         )
     }
 
-    /// Wait for the layer surface called namespace to be as f says.
     pub fn wait_for_layer(&self, namespace: &str, what: &str, f: impl Fn(&HeardLayer) -> bool) {
         wait_for(
             || {
@@ -299,62 +246,62 @@ impl Wm {
         );
     }
 
-    /// Workspaces the user chose to share, so far.
     pub fn shared(&self) -> usize {
         self.log.lock().unwrap().shared
     }
 
-    /// Ask window id's client to close it.
     pub fn close(&self, id: u32) {
-        self.proxy(id).close();
-        self.conn.flush().unwrap();
+        let window = self.proxy(id);
+        self.send(|tx| window.close(tx));
     }
 
-    /// From now on, new windows are left for the test to place.
+    fn seat(&self) -> WayluckWmSeatV1 {
+        self.log
+            .lock()
+            .unwrap()
+            .seat
+            .clone()
+            .expect("no seat announced")
+    }
+
+    fn effects(&self) -> WayluckWmEffectsV1 {
+        let effects = self.log.lock().unwrap().effects.clone();
+        effects.expect("no effects announced")
+    }
+
     pub fn stop_placing(&self) {
         self.log.lock().unwrap().unplaced = true;
     }
 
-    /// How windows move: over duration milliseconds, along curve (how far
-    /// along at evenly spaced times).
     pub fn set_curve(&self, duration: u32, curve: &[f32]) {
-        self.manager.set_curve(duration, floats(curve));
-        self.conn.flush().unwrap();
+        let effects = self.effects();
+        self.send(|tx| effects.curve(tx, duration, floats(curve)));
     }
 
-    /// Windows pulled to where they're placed by a spring: how hard (per
-    /// second squared) and how damped (1: no overshooting).
     pub fn set_spring(&self, stiffness: f64, damping: f64) {
-        self.manager.set_spring(stiffness, damping);
-        self.conn.flush().unwrap();
+        let effects = self.effects();
+        self.send(|tx| effects.spring(tx, stiffness, damping));
     }
 
-    /// How window id moves, whatever all windows do (None: as they do).
     pub fn set_window_curve(&self, id: u32, curve: Option<(u32, &[f32])>) {
         let window = self.proxy(id);
-        match curve {
-            Some((duration, curve)) => window.set_curve(duration, floats(curve)),
-            None => window.unset_animation(),
-        }
-        self.conn.flush().unwrap();
+        self.send(|tx| match curve {
+            Some((duration, curve)) => window.curve(tx, duration, floats(curve)),
+            None => window.default_animation(tx),
+        });
     }
 
-    /// The workspaces asked to be shown so far, by name, in order.
     pub fn workspaces_asked(&self) -> Vec<String> {
         self.log.lock().unwrap().workspaces_asked.clone()
     }
 
-    /// Cut the layer surface called namespace's corners off, rounded radius
-    /// pixels.
     pub fn layer_corners(&self, namespace: &str, radius: u32) {
         let layer = self.layer_proxy(namespace);
         self.send(|tx| {
-            tx.layer_corners(&layer, radius);
+            layer.corners(tx, radius);
         });
     }
 
-    /// Give the layer surface called namespace a shadow, as shadow does a
-    /// window.
     pub fn layer_shadow(
         &self,
         namespace: &str,
@@ -365,7 +312,7 @@ impl Wm {
     ) {
         let layer = self.layer_proxy(namespace);
         self.send(|tx| {
-            tx.layer_shadow(&layer, blur, spread, x, y, color);
+            layer.shadow(tx, blur, spread, x, y, color);
         });
     }
 
@@ -377,17 +324,13 @@ impl Wm {
         self.layers.lock().unwrap()[at].clone()
     }
 
-    /// Blur behind the layer surface called namespace: 0 where its client
-    /// asks, 1 nowhere, 2 behind all of it.
     pub fn layer_blur(&self, namespace: &str, mode: u32) {
         let layer = self.layer_proxy(namespace);
         self.send(|tx| {
-            tx.layer_blur(&layer, mode.try_into().unwrap());
+            layer.blur(tx, mode.try_into().unwrap());
         });
     }
 
-    /// Place window id at rect (x, y, width, height) in its scene: instantly
-    /// (not animated), or starting from start_from.
     pub fn place(
         &self,
         id: u32,
@@ -398,114 +341,114 @@ impl Wm {
         let (x, y, w, h) = rect;
         let window = self.proxy(id);
         self.send(|tx| {
-            tx.place(&self.scene, &window, x, y, w, h);
+            window.place(tx, &self.scene, x, y, w, h);
             if instant {
-                tx.instant(Some(&window));
+                window.instant(tx);
             }
             if let Some((x, y, w, h)) = start_from {
-                tx.start_from(&window, x, y, w, h);
+                window.start_from(tx, x, y, w, h);
             }
         });
     }
 
-    /// Place windows together, each (id, rect, instantly), in one
-    /// transaction; all instantly if all_instant.
     pub fn place_together(&self, windows: &[Placing], all_instant: bool) {
         self.send(|tx| {
             for &(id, (x, y, w, h), instant) in windows {
                 let window = self.proxy(id);
-                tx.place(&self.scene, &window, x, y, w, h);
+                window.place(tx, &self.scene, x, y, w, h);
                 if instant {
-                    tx.instant(Some(&window));
+                    window.instant(tx);
                 }
             }
             if all_instant {
-                tx.instant(None);
+                tx.instant();
             }
         });
     }
 
-    /// Say where window id starts from, with no place for it.
     pub fn start_from_unplaced(&self, id: u32) {
         self.send(|tx| {
-            tx.start_from(&self.proxy(id), 0, 0, 10, 10);
+            self.proxy(id).start_from(tx, 0, 0, 10, 10);
         });
     }
 
-    /// Make window id fullscreen (on), or not.
     pub fn fullscreen(&self, id: u32, on: bool) {
         self.send(|tx| {
-            tx.fullscreen(&self.proxy(id), on.into());
+            self.proxy(id).fullscreen(tx, on.into());
         });
     }
 
-    /// Give window id a shadow: blurred blur pixels, spread, moved by x, y,
-    /// in color (0xAARRGGBB).
     pub fn shadow(&self, id: u32, blur: u32, spread: i32, (x, y): (i32, i32), color: u32) {
         self.send(|tx| {
-            tx.shadow(&self.proxy(id), blur, spread, x, y, color);
+            self.proxy(id).shadow(tx, blur, spread, x, y, color);
         });
     }
 
-    /// Give window id the keyboard.
     pub fn focus(&self, id: u32) {
+        let seat = self.seat();
         self.send(|tx| {
-            tx.focus(Some(&self.proxy(id)));
+            seat.focus(tx, Some(&self.proxy(id)));
         });
     }
 
-    /// Give window id the keyboard without waiting for the last transaction
-    /// to be answered, as a window manager shouldn't.
     pub fn focus_without_waiting(&self, id: u32) {
+        let (window, seat) = (self.proxy(id), self.seat());
+        self.send_now(|tx| seat.focus(tx, Some(&window)));
+    }
+
+    pub fn border_without_waiting(&self, id: u32, width: u32, color: u32) {
         let window = self.proxy(id);
+        self.send_now(|tx| window.border(tx, width, color, color, color, color, 0));
+    }
+
+    fn send_now(&self, build: impl FnOnce(&WayluckWmTransactionV1)) {
         commit(
             &mut self.log.lock().unwrap(),
             &self.manager,
             &self.qh,
-            |tx| {
-                tx.focus(Some(&window));
-            },
+            build,
         );
         self.conn.flush().unwrap();
     }
 
-    /// Blur behind window id: 0 where its client asks, 1 nowhere, 2 behind all of it.
     pub fn blur(&self, id: u32, mode: u32) {
         self.send(|tx| {
-            tx.blur(&self.proxy(id), mode.try_into().unwrap());
+            self.proxy(id).blur(tx, mode.try_into().unwrap());
         });
     }
 
-    /// How strongly windows are blurred behind.
     pub fn set_blur(&self, passes: u32, offset: f64) {
-        self.manager.set_blur(passes, offset);
-        self.conn.flush().unwrap();
+        let effects = self.effects();
+        self.send(|tx| effects.blur(tx, passes, offset));
     }
 
-    /// Give window id a border width pixels wide, all in color.
     pub fn border(&self, id: u32, width: u32, color: u32) {
         self.send(|tx| {
-            tx.border(&self.proxy(id), width, color, color, color, color, 0);
+            self.proxy(id)
+                .border(tx, width, color, color, color, color, 0);
         });
     }
 
-    /// Stop being the window manager.
     pub fn quit(self) {
         self.manager.destroy();
         self.conn.flush().unwrap();
     }
 
-    /// The name programs are told it has.
-    pub fn set_name(&self, name: &str) {
-        self.manager.set_name(name.into());
+    pub fn virtual_output(&self, width: i32, height: i32) {
+        let _kept = self
+            .manager
+            .virtual_output(width, height, None, 60_000, &self.qh, ());
         self.conn.flush().unwrap();
     }
 
-    /// Make a workspace called name, listed after those made before.
+    pub fn set_name(&self, name: &str) {
+        self.send(|tx| self.manager.name(tx, name.into()));
+    }
+
     pub fn add_workspace(&self, name: &str) {
         let workspace = self.manager.workspace(&self.qh, ());
         self.send(|tx| {
-            tx.workspace_name(&workspace, name.into());
+            workspace.name(tx, name.into());
         });
         self.workspaces
             .lock()
@@ -513,7 +456,6 @@ impl Wm {
             .push((name.into(), workspace));
     }
 
-    /// Make the workspace called name the active one, and the others not.
     pub fn activate_workspace(&self, name: &str) {
         for (n, workspace) in self.workspaces.lock().unwrap().iter() {
             self.send(|tx| {
@@ -522,7 +464,7 @@ impl Wm {
                 } else {
                     wayluck_wm_workspace_v1::State::empty()
                 };
-                tx.workspace_state(workspace, state);
+                workspace.state(tx, state);
             });
         }
     }
@@ -533,16 +475,15 @@ impl Wm {
         let found = workspaces.iter().find(|(n, _)| n == name);
         let workspace = found.unwrap().1.clone();
         self.send(move |tx| {
-            tx.workspace_output(&workspace, Some(&output));
+            workspace.output(tx, Some(&output));
             let state = match active {
                 true => wayluck_wm_workspace_v1::State::Active,
                 false => wayluck_wm_workspace_v1::State::empty(),
             };
-            tx.workspace_state(&workspace, state);
+            workspace.state(tx, state);
         });
     }
 
-    /// Destroy the workspace called name.
     pub fn remove_workspace(&self, name: &str) {
         let mut workspaces = self.workspaces.lock().unwrap();
         let at = workspaces.iter().position(|(n, _)| n == name).unwrap();
@@ -550,7 +491,6 @@ impl Wm {
         self.conn.flush().unwrap();
     }
 
-    /// Say window id is on the workspace called name (None: all).
     pub fn window_workspace(&self, id: u32, name: Option<&str>) {
         let workspaces = self.workspaces.lock().unwrap();
         let workspace = name.map(|name| {
@@ -558,7 +498,7 @@ impl Wm {
             found.unwrap().1.clone()
         });
         self.send(|tx| {
-            tx.window_workspace(&self.proxy(id), workspace.as_ref());
+            self.proxy(id).workspace(tx, workspace.as_ref());
         });
     }
 
@@ -572,8 +512,6 @@ impl Wm {
     }
 }
 
-/// A curve's values as the protocol carries them: 32-bit floats in the
-/// machine's byte order.
 fn floats(curve: &[f32]) -> Vec<u8> {
     curve.iter().flat_map(|v| v.to_ne_bytes()).collect()
 }
@@ -581,17 +519,13 @@ fn floats(curve: &[f32]) -> Vec<u8> {
 struct Client {
     manager: WayluckWmManagerV1,
     scene: WayluckWmSceneV1,
-    /// The output it shows its scene on.
     output: Option<WayluckWmOutputV1>,
     log: Arc<Mutex<Log>>,
     windows: Arc<Mutex<Vec<(WayluckWmWindowV1, u32)>>>,
-    /// Its objects for layer surfaces, in the order heard of (as in its log).
     layers: Arc<Mutex<Vec<WayluckWmLayerV1>>>,
     workspaces: Workspaces,
 }
 
-/// Commit a transaction built by build: the one unanswered now (log is
-/// the window manager's, locked).
 fn commit(
     log: &mut Log,
     manager: &WayluckWmManagerV1,
@@ -605,7 +539,6 @@ fn commit(
 }
 
 impl Client {
-    /// What it's heard of the window behind proxy.
     fn heard(&self, proxy: &WayluckWmWindowV1, f: impl FnOnce(&mut Heard)) {
         let Some(id) = self.id_of(proxy) else {
             return;
@@ -616,8 +549,6 @@ impl Client {
         }
     }
 
-    /// A transaction built by build: now, or once the last one is answered,
-    /// with the others waiting for it.
     fn send(
         &self,
         qh: &QueueHandle<Client>,
@@ -636,7 +567,6 @@ impl Client {
         windows.iter().find(|(p, _)| p == proxy).map(|(_, id)| *id)
     }
 
-    /// The name of the workspace behind proxy.
     fn workspace_name(&self, proxy: &WayluckWmWorkspaceV1) -> Option<String> {
         let workspaces = self.workspaces.lock().unwrap();
         let found = workspaces.iter().find(|(_, w)| w == proxy);
@@ -647,7 +577,7 @@ impl Client {
 impl Dispatch<WayluckWmManagerV1, ()> for Client {
     fn event(
         client: &mut Self,
-        manager: &WayluckWmManagerV1,
+        _: &WayluckWmManagerV1,
         event: wayluck_wm_manager_v1::Event,
         _: &(),
         _: &Connection,
@@ -657,15 +587,21 @@ impl Dispatch<WayluckWmManagerV1, ()> for Client {
             // Its scene, on every output (there's one, headless).
             wayluck_wm_manager_v1::Event::Output { id } => {
                 let (output, scene) = (id.clone(), client.scene.clone());
-                client.send(qh, move |tx| tx.show(&output, Some(&scene)));
+                client.send(qh, move |tx| output.show(tx, Some(&scene)));
                 client.output.get_or_insert(id);
             }
             // Its one workspace.
             wayluck_wm_manager_v1::Event::PickerOpened => {
-                if let Some(output) = &client.output {
-                    manager.offer_workspace(&client.scene, output, "main".into());
+                if let Some(output) = client.output.clone() {
+                    let (manager, scene) = (client.manager.clone(), client.scene.clone());
+                    client.send(qh, move |tx| {
+                        manager.picker_offer(tx, &scene, &output, "main".into())
+                    });
                 }
-                manager.offers_done();
+            }
+            wayluck_wm_manager_v1::Event::Seat { id } => client.log.lock().unwrap().seat = Some(id),
+            wayluck_wm_manager_v1::Event::Effects { id } => {
+                client.log.lock().unwrap().effects = Some(id)
             }
             wayluck_wm_manager_v1::Event::ShareWorkspace { .. } => {
                 client.log.lock().unwrap().shared += 1;
@@ -675,9 +611,12 @@ impl Dispatch<WayluckWmManagerV1, ()> for Client {
                 if !client.log.lock().unwrap().unplaced {
                     let (x, y, w, h) = PLACE;
                     let (scene, placed) = (client.scene.clone(), window.clone());
+                    let seat = client.log.lock().unwrap().seat.clone();
                     client.send(qh, move |tx| {
-                        tx.place(&scene, &placed, x, y, w, h);
-                        tx.focus(Some(&placed));
+                        placed.place(tx, &scene, x, y, w, h);
+                        if let Some(seat) = &seat {
+                            seat.focus(tx, Some(&placed));
+                        }
                     });
                 }
                 client.windows.lock().unwrap().push((window, id));
@@ -705,6 +644,8 @@ impl Dispatch<WayluckWmManagerV1, ()> for Client {
         wayluck_wm_manager_v1::EVT_WINDOW_OPCODE => (WayluckWmWindowV1, ()),
         wayluck_wm_manager_v1::EVT_SHARE_WORKSPACE_OPCODE => (WayluckWmOutputV1, ()),
         wayluck_wm_manager_v1::EVT_LAYER_OPCODE => (WayluckWmLayerV1, ()),
+        wayluck_wm_manager_v1::EVT_SEAT_OPCODE => (WayluckWmSeatV1, ()),
+        wayluck_wm_manager_v1::EVT_EFFECTS_OPCODE => (WayluckWmEffectsV1, ()),
     ]);
 }
 
@@ -741,7 +682,7 @@ impl Dispatch<WayluckWmWindowV1, ()> for Client {
             } => heard.size_hints = Some([min_width, min_height, max_width, max_height]),
             Event::FullscreenRequest => heard.fullscreen_requests.push(true),
             Event::UnfullscreenRequest => heard.fullscreen_requests.push(false),
-            Event::Closed => heard.closed = true,
+            Event::Destroyed => heard.closed = true,
             Event::Kind { kind } => heard.kind = kind.into_result().ok().map(u32::from),
             Event::Hints { hints } => heard.hints = hints.into_result().ok().map(|h| h.bits()),
             Event::Attention { on } => heard.attention = Some(on != 0),
@@ -768,8 +709,9 @@ impl Dispatch<WayluckWmTransactionV1, ()> for Client {
         qh: &QueueHandle<Self>,
     ) {
         let mut log = client.log.lock().unwrap();
-        if let wayluck_wm_transaction_v1::Event::Failed { .. } = event {
-            log.failed += 1;
+        match event {
+            wayluck_wm_transaction_v1::Event::Applied => log.applied += 1,
+            wayluck_wm_transaction_v1::Event::Failed { .. } => log.failed += 1,
         }
         tx.destroy();
         // Answered: what waited for it, in one.
@@ -806,7 +748,7 @@ impl Dispatch<WayluckWmOutputV1, ()> for Client {
         let heard = log.outputs.iter_mut().find(|o| o.object == object).unwrap();
         match event {
             wayluck_wm_output_v1::Event::Name { name } => heard.name = name,
-            wayluck_wm_output_v1::Event::Removed => heard.removed = true,
+            wayluck_wm_output_v1::Event::Destroyed => heard.removed = true,
             wayluck_wm_output_v1::Event::Geometry {
                 x,
                 y,
@@ -846,7 +788,7 @@ impl Dispatch<WayluckWmLayerV1, ()> for Client {
             }
             wayluck_wm_layer_v1::Event::Output { output } => heard.on_output = output.is_some(),
             wayluck_wm_layer_v1::Event::Done => heard.dones += 1,
-            wayluck_wm_layer_v1::Event::Closed => heard.closed = true,
+            wayluck_wm_layer_v1::Event::Destroyed => heard.closed = true,
         }
     }
 }
@@ -885,6 +827,30 @@ impl Dispatch<WlRegistry, GlobalListContents> for Client {
         _: &WlRegistry,
         _: <WlRegistry as wayland_client::Proxy>::Event,
         _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<WayluckWmSeatV1, ()> for Client {
+    fn event(
+        _: &mut Self,
+        _: &WayluckWmSeatV1,
+        _: wayluck_wm_seat_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<WayluckWmEffectsV1, ()> for Client {
+    fn event(
+        _: &mut Self,
+        _: &WayluckWmEffectsV1,
+        _: wayluck_wm_effects_v1::Event,
+        _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {

@@ -1,16 +1,8 @@
-//! Running on the hardware, from a TTY, as the session. libseat gives
-//! wayluck the GPU and the input devices (and takes them back while you're
-//! on another TTY); libinput reads the keyboards and mice; every connected
-//! monitor shows what's drawn, a frame per vblank at most, each driven by
-//! a CRTC of its own. Monitors plugged in or out are found again (udev
-//! says the GPU changed).
-//!
-//! Ctrl+Alt+F1…F12 switch TTYs, and Ctrl+Alt+Backspace exits.
-
 use crate::{
     Wayluck,
     capture::image_capture::{self, DmabufTarget},
     capture::screencopy,
+    entities::OutputId,
     render,
 };
 use smithay::{
@@ -303,7 +295,9 @@ fn scan(state: &mut Wayluck, udev: &Rc<RefCell<Udev>>) {
         gone.into_iter().map(|s| s.output).collect()
     };
     for output in gone {
-        state.remove_monitor(&output);
+        if let Some(id) = OutputId::of(&output) {
+            id.despawn(state);
+        }
     }
     for (info, mode) in connected {
         if udev
@@ -405,7 +399,7 @@ fn show(
         modes: info.modes().to_vec(),
     });
     drop(u);
-    state.add_monitor(output, Mode::from(mode), Transform::Normal);
+    OutputId::spawn_monitor(state, output, Mode::from(mode), Transform::Normal);
     Ok(())
 }
 

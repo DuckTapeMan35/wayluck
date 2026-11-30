@@ -1,35 +1,24 @@
-//! Transactions: the window manager's changes, collected until it commits
-//! them, then applied together (or not at all).
-
-use super::{
-    id_of,
-    protocol::{
-        wayluck_wm_layer_v1::WayluckWmLayerV1,
-        wayluck_wm_manager_v1::WayluckWmManagerV1,
-        wayluck_wm_transaction_v1::{self, WayluckWmTransactionV1},
-        wayluck_wm_workspace_v1,
-    },
-    scene_of,
-    workspaces::{State, WorkspaceChange, workspace_of},
+use super::protocol::{
+    wayluck_wm_manager_v1::WayluckWmManagerV1,
+    wayluck_wm_transaction_v1::{self, WayluckWmTransactionV1},
+    wayluck_wm_window_v1,
 };
 use crate::{
     Wayluck,
-    layers::look::LookChange,
-    render::{argb, blur::Mode, rounded::Outline, shadow::Spec},
-    windows::Change,
+    entities::Entity,
+    render::{blur::Mode, shadow::Spec},
+    windows::{Change, Curve, Setting, Spring},
 };
-use smithay::{
-    output::Output,
-    reexports::wayland_server::{
-        Client, DataInit, Dispatch, DisplayHandle, Resource, WEnum, protocol::wl_surface::WlSurface,
-    },
-    utils::Rectangle,
+use smithay::reexports::wayland_server::{
+    Client, DataInit, Dispatch, DisplayHandle, Resource, WEnum,
 };
-use std::sync::Mutex;
+use std::{
+    collections::HashSet,
+    sync::{Mutex, MutexGuard},
+    time::Duration,
+};
 
-/// A transaction: its changes, collected until commit.
 pub struct Transaction {
-    /// Only the bound manager's transactions are applied.
     manager: WayluckWmManagerV1,
     pending: Mutex<Pending>,
 }
@@ -37,6 +26,7 @@ pub struct Transaction {
 #[derive(Default)]
 struct Pending {
     changes: Vec<Change>,
+    changed: HashSet<Entity>,
     committed: bool,
 }
 
@@ -46,6 +36,29 @@ impl Transaction {
             manager: manager.clone(),
             pending: Mutex::default(),
         }
+    }
+
+    /// What it has so far, unless it's committed: then that's an error.
+    fn open(&self, transaction: &WayluckWmTransactionV1) -> Option<MutexGuard<'_, Pending>> {
+        let pending = self.pending.lock().unwrap();
+        if pending.committed {
+            transaction.post_error(
+                wayluck_wm_transaction_v1::Error::AlreadyCommitted,
+                "a change or commit after commit",
+            );
+            return None;
+        }
+        Some(pending)
+    }
+}
+
+pub(super) fn add(transaction: &WayluckWmTransactionV1, object: impl Into<Entity>, change: Change) {
+    let pending = transaction
+        .data::<Transaction>()
+        .and_then(|t| t.open(transaction));
+    if let Some(mut pending) = pending {
+        pending.changed.insert(object.into());
+        pending.changes.push(change);
     }
 }
 
@@ -59,200 +72,84 @@ impl Dispatch<WayluckWmTransactionV1, Transaction> for Wayluck {
         _dh: &DisplayHandle,
         _data_init: &mut DataInit<'_, Self>,
     ) {
-        use wayluck_wm_transaction_v1::Request;
-        // A change to collect, or None for commit.
-        let change = match request {
-            Request::Destroy => return,
-            Request::Place {
-                scene,
-                window,
-                x,
-                y,
-                width,
-                height,
-            } => {
-                let rect = Rectangle::new((x, y).into(), (width, height).into());
-                Some(Change::Place(scene_of(&scene), id_of(&window), rect))
+        match request {
+            wayluck_wm_transaction_v1::Request::Destroy => {}
+            wayluck_wm_transaction_v1::Request::Instant => {
+                if let Some(mut pending) = data.open(transaction) {
+                    pending.changes.push(Change::Instant(None));
+                }
             }
-            Request::SceneSize {
-                scene,
-                width,
-                height,
-            } => Some(Change::SceneSize(scene_of(&scene), (width, height).into())),
-            Request::Show { output, scene } => {
-                let Some(output) = output.data::<Output>().cloned() else {
-                    return;
-                };
-                Some(Change::Show(output, scene.as_ref().map(scene_of)))
-            }
-            Request::Border {
-                window,
-                width,
-                top,
-                right,
-                bottom,
-                left,
-                radius,
-            } => Some(Change::Border(
-                id_of(&window),
-                width,
-                [top, right, bottom, left],
-                radius,
-            )),
-            Request::Shadow {
-                window,
-                blur,
-                spread,
-                x,
-                y,
-                color,
-            } => Some(Change::Shadow(
-                id_of(&window),
-                Spec {
-                    blur,
-                    spread,
-                    offset: (x, y).into(),
-                    color,
-                },
-            )),
-            Request::Tiled { window, edges } => Some(Change::Tiled(id_of(&window), edges)),
-            Request::Outlines { scene } => Some(Change::Outlines(scene_of(&scene))),
-            Request::Outline {
-                scene,
-                x,
-                y,
-                width,
-                height,
-                clip_x,
-                clip_y,
-                clip_width,
-                clip_height,
-                line_width,
-                color,
-                radius,
-            } => {
-                let rect = Rectangle::new((x, y).into(), (width, height).into());
-                let clip =
-                    Rectangle::new((clip_x, clip_y).into(), (clip_width, clip_height).into());
-                let color = argb(color).components();
-                let outline = Outline {
-                    rect,
-                    clip,
-                    width: line_width,
-                    color,
-                    radius,
-                };
-                Some(Change::Outline(scene_of(&scene), outline))
-            }
-            Request::Fullscreen { window, fullscreen } => {
-                Some(Change::Fullscreen(id_of(&window), fullscreen != 0))
-            }
-            Request::Hide { window } => Some(Change::Hide(id_of(&window))),
-            Request::Instant { window } => Some(Change::Instant(window.as_ref().map(id_of))),
-            Request::Blur { window, blur } => Some(Change::Blur(id_of(&window), mode_of(blur))),
-            Request::LayerCorners { layer, radius } => look(&layer, LookChange::Corners(radius)),
-            Request::LayerShadow {
-                layer,
-                blur,
-                spread,
-                x,
-                y,
-                color,
-            } => {
-                let spec = Spec {
-                    blur,
-                    spread,
-                    offset: (x, y).into(),
-                    color,
-                };
-                look(&layer, LookChange::Shadow(spec))
-            }
-            Request::LayerBlur { layer, blur } => look(&layer, LookChange::Blur(mode_of(blur))),
-            Request::WorkspaceName { workspace, name } => Some(Change::Workspace(
-                workspace_of(&workspace),
-                WorkspaceChange::Name(name),
-            )),
-            Request::WorkspaceOutput { workspace, output } => {
-                let output = output.and_then(|o| o.data::<Output>().cloned());
-                Some(Change::Workspace(
-                    workspace_of(&workspace),
-                    WorkspaceChange::Output(output),
-                ))
-            }
-            Request::WorkspaceState { workspace, state } => Some(Change::Workspace(
-                workspace_of(&workspace),
-                WorkspaceChange::State(state_of(state)),
-            )),
-            Request::WindowWorkspace { window, workspace } => Some(Change::WindowWorkspace(
-                id_of(&window),
-                workspace.as_ref().map(workspace_of),
-            )),
-            Request::StartFrom {
-                window,
-                x,
-                y,
-                width,
-                height,
-            } => {
-                let from = Rectangle::new((x, y).into(), (width, height).into());
-                Some(Change::StartFrom(id_of(&window), from))
-            }
-            Request::Commit => None,
-            Request::Focus { window } => Some(Change::Focus(window.as_ref().map(id_of))),
-        };
-        let mut pending = data.pending.lock().unwrap();
-        if pending.committed {
-            transaction.post_error(
-                wayluck_wm_transaction_v1::Error::AlreadyCommitted,
-                "a request after commit",
-            );
-            return;
-        }
-        if let Some(change) = change {
-            pending.changes.push(change);
-            return;
-        }
-        pending.committed = true;
-        let changes = std::mem::take(&mut pending.changes);
-        drop(pending);
-        // applied comes from apply, once it's on screen.
-        let result = if state.wm.manager.as_ref() == Some(&data.manager) {
-            state.apply(changes, Some(transaction.clone()))
-        } else {
-            Err("not from the window manager")
-        };
-        if let Err(why) = result {
-            transaction.failed(why.into());
+            wayluck_wm_transaction_v1::Request::Commit => commit(state, transaction, data),
         }
     }
 }
 
-/// A change to how the layer surface behind layer looks.
-fn look(layer: &WayluckWmLayerV1, change: LookChange) -> Option<Change> {
-    let surface = layer.data::<WlSurface>()?.clone();
-    Some(Change::Layer(surface, change))
-}
-
-/// Where to blur, as a transaction says it (client's choice if unknown).
-fn mode_of(blur: WEnum<wayluck_wm_transaction_v1::Blur>) -> Mode {
-    match blur.into_result() {
-        Ok(wayluck_wm_transaction_v1::Blur::Client) => Mode::Client,
-        Ok(wayluck_wm_transaction_v1::Blur::Off) => Mode::Off,
-        Ok(wayluck_wm_transaction_v1::Blur::On) => Mode::On,
-        Err(_) => Mode::Client,
-    }
-}
-
-/// A workspace's state, as a transaction says it (unknown bits left out).
-fn state_of(state: WEnum<wayluck_wm_workspace_v1::State>) -> State {
-    use wayluck_wm_workspace_v1::State as Bits;
-    let bits = match state {
-        WEnum::Value(bits) => bits,
-        WEnum::Unknown(bits) => Bits::from_bits_truncate(bits),
+fn commit(state: &mut Wayluck, transaction: &WayluckWmTransactionV1, data: &Transaction) {
+    let Some(mut pending) = data.open(transaction) else {
+        return;
     };
-    State {
-        active: bits.contains(Bits::Active),
-        urgent: bits.contains(Bits::Urgent),
-        hidden: bits.contains(Bits::Hidden),
+    pending.committed = true;
+    let changes = std::mem::take(&mut pending.changes);
+    let changed = std::mem::take(&mut pending.changed);
+    drop(pending);
+    let result = if state.wm.manager.as_ref() == Some(&data.manager) {
+        state.apply(changes, changed, transaction.clone())
+    } else {
+        Err("not from the window manager")
+    };
+    if let Err(why) = result {
+        transaction.failed(why.into());
+    }
+}
+
+pub(super) fn spec(blur: u32, spread: i32, x: i32, y: i32, color: u32) -> Spec {
+    Spec {
+        blur,
+        spread,
+        offset: (x, y).into(),
+        color,
+    }
+}
+
+pub(super) fn spring(
+    transaction: &WayluckWmTransactionV1,
+    stiffness: f64,
+    damping: f64,
+) -> Option<Setting> {
+    let Some(spring) = Spring::new(stiffness, damping) else {
+        transaction.post_error(
+            wayluck_wm_transaction_v1::Error::InvalidSpring,
+            "a spring's stiffness is below 0, or its damping isn't above 0",
+        );
+        return None;
+    };
+    Some(Setting::Spring(spring))
+}
+
+pub(super) fn curve_setting(
+    transaction: &WayluckWmTransactionV1,
+    duration: u32,
+    curve: &[u8],
+) -> Option<Setting> {
+    let (floats, rest) = curve.as_chunks::<4>();
+    let samples = floats.iter().map(|f| f32::from_ne_bytes(*f));
+    let curve = Curve::new(samples.collect()).filter(|_| rest.is_empty());
+    let Some(curve) = curve else {
+        transaction.post_error(
+            wayluck_wm_transaction_v1::Error::InvalidCurve,
+            "the curve isn't 2 to 1024 floats, all numbers",
+        );
+        return None;
+    };
+    let duration = Duration::from_millis(duration.into());
+    Some(Setting::Curve { duration, curve })
+}
+
+pub(super) fn mode_of(blur: WEnum<wayluck_wm_window_v1::Blur>) -> Mode {
+    match blur.into_result() {
+        Ok(wayluck_wm_window_v1::Blur::Client) => Mode::Client,
+        Ok(wayluck_wm_window_v1::Blur::Off) => Mode::Off,
+        Ok(wayluck_wm_window_v1::Blur::On) => Mode::On,
+        Err(_) => Mode::Client,
     }
 }

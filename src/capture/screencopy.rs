@@ -1,12 +1,6 @@
-//! wlr-screencopy: screenshots (grim) and screen sharing (xdg-desktop-
-//! portal-wlr). A client asks for a frame of an output, or of part of one,
-//! and gets told the buffer it must give: shared memory, XRGB8888, its
-//! size. When it gives one, the next frame drawn (for copy_with_damage: the
-//! next one in which something changed) is drawn again, offscreen, and
-//! copied into it.
-
 use crate::{
     Wayluck,
+    entities::OutputId,
     render::shaders::AsGles,
     render::{self, Element},
     state::ClientState,
@@ -300,9 +294,6 @@ where
     }
 }
 
-/// After a frame was drawn (on any output): copies of virtual outputs. A
-/// virtual output is drawn for nothing else; for
-/// copy_with_damage, only once something in it changed since its last.
 pub fn capture_virtual<R>(state: &mut Wayluck, renderer: &mut R)
 where
     R: Renderer
@@ -315,13 +306,13 @@ where
     R::TextureId: Clone + Texture + Send + 'static,
     R::Error: 'static,
 {
-    let wanted: Vec<Output> = (state.virtuals.iter())
-        .map(|v| v.output.clone())
-        .filter(|o| state.screencopies.iter().any(|c| c.is_of(o)))
+    let wanted: Vec<(OutputId, Output)> = (state.outputs.virtual_ids())
+        .filter_map(|id| Some((id, state.outputs.get(id)?.clone())))
+        .filter(|(_, o)| state.screencopies.iter().any(|c| c.is_of(o)))
         .collect();
-    for output in wanted {
+    for (id, output) in wanted {
         let elements = render::elements(state, &output, renderer);
-        let Some(v) = state.virtuals.iter_mut().find(|v| v.output == output) else {
+        let Some(v) = state.outputs.virtuals.get_mut(&id) else {
             continue;
         };
         let changed =

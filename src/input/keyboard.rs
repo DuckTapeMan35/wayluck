@@ -1,11 +1,8 @@
-//! Keys: wayluck's own first, then the window manager's bindings, then the
-//! focused client. And the keyboard's layout.
-
 use crate::{Wayluck, wm};
 use smithay::{
     backend::input::{Event, InputBackend, InputTime, KeyState, KeyboardKeyEvent},
     input::keyboard::{
-        FilterResult, Keycode, KeysymHandle, Layout, ModifiersState, XkbConfig, keysyms,
+        FilterResult, Keycode, KeysymHandle, Layout, ModifiersState, XkbConfig, keysyms, xkb,
     },
     utils::SERIAL_COUNTER,
 };
@@ -15,8 +12,6 @@ impl Wayluck {
         self.key(event.key_code(), event.state(), event.time());
     }
 
-    /// A key went down or up: wayluck's own keys and the window manager's
-    /// bindings first, then the focused client.
     pub fn key(&mut self, code: Keycode, key_state: KeyState, time: InputTime) {
         let keyboard = self.seat.get_keyboard().unwrap();
         keyboard.input::<(), _>(
@@ -29,8 +24,6 @@ impl Wayluck {
         );
     }
 
-    /// A key the window manager bound goes to it, not to the client: it
-    /// hears the press, and the release goes nowhere.
     fn filter_key(
         &mut self,
         code: Keycode,
@@ -83,8 +76,6 @@ impl Wayluck {
         FilterResult::Intercept(())
     }
 
-    /// The keyboard's layout, by XKB names (empty: XKB's default). Clients
-    /// get the new keymap; one XKB can't make leaves the old one.
     pub fn set_keymap(&mut self, model: &str, layout: &str, variant: &str, options: &str) {
         let config = XkbConfig {
             model,
@@ -100,15 +91,26 @@ impl Wayluck {
         }
     }
 
-    /// Switch to the keymap's layout at index (from 0).
+    pub fn keymap_exists(&self, [model, layout, variant, options]: &[String; 4]) -> bool {
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let options = (!options.is_empty()).then(|| options.clone());
+        let keymap = xkb::Keymap::new_from_names(
+            &context,
+            "",
+            model.as_str(),
+            layout.as_str(),
+            variant.as_str(),
+            options,
+            xkb::KEYMAP_COMPILE_NO_FLAGS,
+        );
+        keymap.is_some()
+    }
+
     pub fn set_layout(&mut self, index: u32) {
         let keyboard = self.seat.get_keyboard().unwrap();
         keyboard.with_xkb_state(self, |mut xkb| xkb.set_layout(Layout(index)));
     }
 
-    /// Lost the keyboard (nested: the host focused another window): let go of
-    /// every key held. Their releases go elsewhere, and a modifier left down
-    /// would turn every later key into a shortcut (Return into Super+Return).
     pub fn release_all_keys(&mut self) {
         let keyboard = self.seat.get_keyboard().unwrap();
         for key in keyboard.pressed_keys() {

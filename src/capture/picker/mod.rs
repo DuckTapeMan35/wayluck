@@ -1,22 +1,14 @@
-//! Asking the user what to share. Whoever connects to the pick socket asks
-//! (`wayluck pick`, xdg-desktop-portal-wlr's chooser_cmd), and hears only
-//! the answer: one line, or the connection closed if the user chose
-//! nothing. Whoever asks while the picker is open waits for it too, and
-//! hears the same answer (apps ask twice for one share, sometimes at once). wayluck asks the user itself, with a picker it draws over a
-//! monitor. The window manager is told a picker is open, and offers
-//! its workspaces first; a workspace chosen is shared through a virtual
-//! output the window manager keeps it on until capture stops.
-
 mod choosing;
 pub mod overlay;
 mod pick;
 
-pub use pick::run_pick;
-
 use crate::{
-    Wayluck, render::text::Text, wm::protocol::wayluck_wm_scene_v1::WayluckWmSceneV1,
-    wm::scenes::SceneId,
+    Wayluck,
+    entities::{OutputId, SceneId},
+    render::text::Text,
+    wm::protocol::wayluck_wm_scene_v1::WayluckWmSceneV1,
 };
+pub use pick::run_pick;
 use smithay::{
     output::Output,
     reexports::{
@@ -43,46 +35,30 @@ const OFFERS_PATIENCE: Duration = Duration::from_millis(200);
 /// captured: if nothing has by then, it's as if capture stopped.
 const SHARE_PATIENCE: Duration = Duration::from_secs(10);
 
-/// The question being asked, if one is, and the workspaces the window
-/// manager offers for it.
 #[derive(Default)]
 pub struct Picking {
-    /// Who asked, until they hear the answer (or go).
     askers: Vec<Asker>,
-    /// The next asker's number.
     next_asker: u64,
-    /// The window manager has been told a picker is open.
     open: bool,
-    /// Waiting for the window manager to offer (or run out of patience).
     timer: Option<RegistrationToken>,
     offers: Vec<Offer>,
-    /// The picker, once it's up.
     shown: Option<overlay::Shown>,
-    /// The labels' font, once looked for (None in it: there's none).
     text: Option<Option<Text>>,
-    /// Pointer buttons pressed on the picker, held still: their release
-    /// is its too, even once it's closed.
     buttons: Vec<u32>,
 }
 
-/// Whoever asked: their connection, and what watches it for them going.
 struct Asker {
-    /// Told apart by it, for the log too.
     number: u64,
     connection: UnixStream,
     watch: RegistrationToken,
 }
 
-/// Where whoever wants the user asked connects: in the runtime directory,
-/// named after the Wayland socket.
 pub fn pick_socket(runtime_dir: &Path, wayland_display: &OsStr) -> PathBuf {
     let mut name = OsString::from("wayluck-pick.");
     name.push(wayland_display);
     runtime_dir.join(name)
 }
 
-/// A workspace the window manager offered: its scene (and the window
-/// manager's object for it), the monitor it's on, and its name.
 struct Offer {
     scene: SceneId,
     wm_scene: WayluckWmSceneV1,
@@ -91,8 +67,6 @@ struct Offer {
 }
 
 impl Wayluck {
-    /// Listen on the pick socket, for the session whose Wayland socket is
-    /// wayland_display.
     pub fn listen_for_picks(handle: &LoopHandle<'static, Wayluck>, wayland_display: &OsStr) {
         let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") else {
             return tracing::warn!("no pick socket: XDG_RUNTIME_DIR isn't set");
@@ -119,9 +93,6 @@ impl Wayluck {
         }
     }
 
-    /// Someone asks the user what to share: the picker goes up, once the
-    /// window manager, if any, has offered its workspaces. If it's open
-    /// already, they wait for it too.
     fn pick(&mut self, connection: UnixStream) {
         let number = self.picking.next_asker;
         self.picking.next_asker += 1;
@@ -152,7 +123,10 @@ impl Wayluck {
         self.picking.timer = timer.ok();
     }
 
-    /// The window manager offers a workspace.
+    pub fn clear_offers(&mut self) {
+        self.picking.offers.clear();
+    }
+
     pub fn offer_workspace(&mut self, wm_scene: WayluckWmSceneV1, output: Output, name: String) {
         let Some(&scene) = wm_scene.data::<SceneId>() else {
             return;
@@ -166,11 +140,8 @@ impl Wayluck {
         });
     }
 
-    /// The user chose a workspace: a virtual output shows it, like the
-    /// monitor it's on, and whoever asked hears its name. The window manager
-    /// keeps it laid out, and lets it go when capture stops.
     fn share_workspace(&mut self, number: u32) {
-        let offer = (self.picking.offers.iter()).find(|o| o.scene.number() == number);
+        let offer = (self.picking.offers.iter()).find(|o| u32::from(o.scene) == number);
         let Some(offer) = offer else {
             return self.answer(None);
         };
@@ -179,11 +150,11 @@ impl Wayluck {
         let Some(mode) = template.current_mode() else {
             return self.answer(None);
         };
-        let output = self.add_virtual_output(mode.size, Some(template), 0);
+        let (id, output) = OutputId::spawn_virtual(self, mode.size, Some(template), 0);
         self.scenes.show(&output, Some(scene));
         self.sync_space();
         if !self.wm_share_workspace(&output, &wm_scene) {
-            self.remove_virtual_output(&output);
+            id.despawn(self);
             return self.answer(None);
         }
         // Nothing captures it after all (the app gave up): it goes.

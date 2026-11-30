@@ -1,7 +1,3 @@
-//! Choosing in the picker: the arrows (or Tab) move the selection, as does
-//! pointing at a tile; Enter or a click shares it. Escape closes it,
-//! choosing nothing.
-
 use super::overlay::{Choice, columns};
 use crate::Wayluck;
 use smithay::{
@@ -10,7 +6,6 @@ use smithay::{
 };
 
 impl Wayluck {
-    /// A key pressed while the picker is up.
     pub fn picker_key(&mut self, key: Keysym) {
         let Some(shown) = &self.picking.shown else {
             return;
@@ -34,19 +29,12 @@ impl Wayluck {
         }
     }
 
-    /// The pointer moved, to at (global): the tile under it, if any, is
-    /// selected.
     pub fn picker_pointer(&mut self, at: Point<f64, Logical>) {
         if let Some(i) = self.picker_tile_at(at) {
             self.picker_select(i);
         }
     }
 
-    /// A pointer button pressed (or released) with the pointer at at
-    /// (global): true if it's the picker's, which no client hears. While
-    /// it's up every button is; a click shares the tile under it. The
-    /// release of a button pressed on it is too, once it's closed: the
-    /// client under the pointer never had the press.
     pub fn picker_button(&mut self, code: u32, pressed: bool, at: Point<f64, Logical>) -> bool {
         if !pressed && let Some(i) = self.picking.buttons.iter().position(|b| *b == code) {
             self.picking.buttons.swap_remove(i);
@@ -96,7 +84,7 @@ impl Wayluck {
                 self.answer(Some(format!("Monitor: {}", output.name())));
             }
             Some(Choice::Window(id)) => self.answer(Some(format!("Window: {}", u32::from(id)))),
-            Some(Choice::Workspace(scene)) => self.share_workspace(scene.number()),
+            Some(Choice::Workspace(scene)) => self.share_workspace(u32::from(scene)),
             None => {}
         }
         self.picker_gone();

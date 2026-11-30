@@ -4,18 +4,14 @@ use crate::{
     capture::image_capture::ImageCapture,
     capture::picker::Picking,
     capture::screencopy,
-    entities::Entities,
-    layers::look::Look,
-    monitors::{Monitor, management::OutputManagement},
-    render::cursor::Cursor,
-    windows::{Pending, Taskbars, ToplevelList, Windows},
-    wm::{
-        WmState,
-        scenes::{SceneId, Scenes},
-        virtual_output::VirtualOutput,
-        workspace_list::WorkspaceList,
-        workspaces::Workspaces,
+    entities::{
+        EffectsId, Entities, SceneId, SeatId, layers::Layers, outputs::Outputs, scenes::Scenes,
+        windows::Windows, workspaces::Workspaces, x_placed::XPlaced,
     },
+    monitors::management::OutputManagement,
+    render::cursor::Cursor,
+    windows::{Pending, Taskbars, ToplevelList},
+    wm::{WmState, workspace_list::WorkspaceList},
     xwayland::{Door, Hints, Strut, WaylandSelections},
 };
 use smithay::{
@@ -32,7 +28,6 @@ use smithay::{
         wayland_server::{
             Display, DisplayHandle,
             backend::{ClientData, ClientId, DisconnectReason},
-            protocol::wl_surface::WlSurface,
         },
     },
     wayland::{
@@ -74,63 +69,44 @@ pub struct Wayluck {
     pub socket_name: OsString,
     /// Its socket, in the loop: removed by stop.
     socket: RegistrationToken,
-    /// Xwayland, in the loop once it's started: removed by stop.
     pub xwayland: Option<RegistrationToken>,
     pub display_handle: DisplayHandle,
     pub loop_signal: LoopSignal,
-    /// Asks the backend for a frame (queue_redraw); None until it's set up.
     pub redraw: Option<Ping>,
-    /// For timers and idle callbacks.
     pub loop_handle: LoopHandle<'static, Wayluck>,
-    /// When wayluck started: frame callbacks carry the time since.
     pub start_time: std::time::Instant,
-    /// The pointer's image, where wayluck draws it.
     pub cursor: Cursor,
     /// Switches to another TTY (Ctrl+Alt+F-key); None: nested, there's none.
     pub change_vt: Option<ChangeVt>,
-    /// Windows' popups (menus, tooltips): shown and hit-tested with them.
     pub popups: PopupManager,
-    /// The window manager, if one is bound.
     pub wm: WmState,
     /// Keys held whose press went to the window manager or to wayluck itself: their releases
     /// mustn't reach a client that never saw them pressed.
     pub keys_to_wm: Vec<Keycode>,
-    /// A transaction waiting for clients to redraw.
-    pub pending: Option<Pending>,
-    /// Screenshots and screen-sharing frames waiting for a frame drawn
+    /// Pending transactions.
+    pub pending: Vec<Pending>,
     pub screencopies: Vec<screencopy::Copy>,
-    /// How many frames of each output changed something.
     pub changes: Vec<(Output, u64)>,
-    /// Captures of outputs and windows, the standard way.
     pub image_capture: ImageCapture,
-    /// Every window, for clients that list them.
     pub toplevel_list: ToplevelList,
-    /// Taskbars' view of the windows.
     pub taskbars: Taskbars,
-    /// Wayland bars' view of the window manager's workspaces.
     pub workspace_list: WorkspaceList,
-    /// Pickers asking what can be shared, and what the window manager offers them
     pub picking: Picking,
     /// Outputs being captured, and when a frame of each was last asked for.
     pub captures: Vec<(Output, std::time::Instant)>,
-    /// A launcher or bar holding the keyboard instead of the focused window.
     pub layer_focus: Option<LayerSurface>,
-    /// Every client window, in the order they appeared.
     pub windows: Windows,
     /// Where windows are: in scenes, shown on outputs.
     pub scenes: Scenes,
-    /// The window manager's workspaces, as programs that list them see them.
     pub workspaces: Workspaces,
     /// wayluck's own scene, shown when there's no window manager.
     pub own_scene: SceneId,
-    /// Every entity there is, and how each goes.
+    pub seat_id: SeatId,
+    pub effects_id: EffectsId,
+    /// Every entity there is.
     pub entities: Entities,
-    /// Outputs with a screen behind them, left to right.
-    pub monitors: Vec<Monitor>,
-    /// Tools that arrange the monitors, and what they were told.
+    pub outputs: Outputs,
     pub output_management: OutputManagement,
-    /// Outputs with no screen behind them.
-    pub virtuals: Vec<VirtualOutput>,
     /// Virtual outputs made so far: the next is named after it.
     pub virtual_count: u32,
     /// What's drawn, and where: the outputs, and the windows shown on them.
@@ -148,23 +124,12 @@ pub struct Wayluck {
     pub layer_shell_state: WlrLayerShellState,
     /// X clients: which X window is which surface.
     pub xwayland_shell_state: XWaylandShellState,
-    /// Clients asking for windows to be brought forward.
     pub activation_state: XdgActivationState,
-    /// wayluck as Xwayland's window manager, once Xwayland is ready.
     pub xwm: Option<X11Wm>,
-    /// X's override-redirect windows (menus, tooltips), mapped: shown only
-    /// while an X window has the keyboard.
-    pub x_menus: Vec<Window>,
-    /// X's docks (panels, bars), mapped: shown where they put themselves.
-    pub x_docks: Vec<Window>,
-    /// How the window manager has layer surfaces look, by their surface.
-    pub layer_looks: HashMap<WlSurface, Look>,
-    /// What X windows keep along the screen's edges (by X window id):
-    /// counted while they're shown docks.
+    pub x_placed: XPlaced,
+    pub layers: Layers,
     pub x_struts: HashMap<u32, Strut>,
-    /// What Wayland clients copied, for Xwayland.
     pub wayland_selections: WaylandSelections,
-    /// Xwayland's display (":1"), for programs started in the session.
     pub x_display: Option<OsString>,
     /// Where X programs connect, and wait until Xwayland is ready.
     pub x_door: Option<Door>,
@@ -176,7 +141,6 @@ pub struct Wayluck {
     /// The backend's renderer, asked whether it can use a client's dmabuf
     /// None until the backend is set up.
     pub import_dmabuf: Option<ImportDmabuf>,
-    /// The backend's way to change a monitor's mode; None: it can't.
     pub set_mode: Option<SetMode>,
     pub blank_monitor: Option<BlankMonitor>,
     pub seat_state: SeatState<Wayluck>,
@@ -187,10 +151,6 @@ pub struct Wayluck {
 delegate_dispatch2!(Wayluck);
 
 impl Wayluck {
-    /// Stopping: what wayluck made goes with it. The loop is never dropped
-    /// (what's in it holds handles to it), so what's in it that owns files is
-    /// removed by hand: its socket, and Xwayland (with X's socket and lock
-    /// file). The door's go with state.
     pub fn stop(&mut self) {
         let sources = [Some(self.socket), self.xwayland.take()];
         for token in sources.into_iter().flatten() {
@@ -222,8 +182,12 @@ impl Wayluck {
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&dh, "seat0");
         let wm = WmState::new(&dh);
+        let mut entities = crate::entities::Entities::default();
         let mut scenes = Scenes::default();
-        let own_scene = scenes.add();
+        let own_scene = SceneId::new(&mut entities);
+        let seat_id = crate::entities::SeatId::new(&mut entities);
+        let effects_id = crate::entities::EffectsId::new(&mut entities);
+        scenes.insert(own_scene);
         // Screenshots and screen sharing and the list of windows a client can pick one from.
         Self::screencopy_global(&dh);
         Self::toplevel_list_global(&dh);
@@ -256,7 +220,7 @@ impl Wayluck {
             popups: PopupManager::default(),
             wm,
             keys_to_wm: Vec::new(),
-            pending: None,
+            pending: Vec::new(),
             screencopies: Vec::new(),
             changes: Vec::new(),
             image_capture: ImageCapture::default(),
@@ -278,14 +242,13 @@ impl Wayluck {
             xwayland_shell_state,
             activation_state,
             xwm: None,
-            x_menus: Vec::new(),
-            x_docks: Vec::new(),
+            x_placed: Default::default(),
             x_struts: HashMap::new(),
             wayland_selections: WaylandSelections::default(),
             x_display: None,
             x_door: None,
             x_hints: None,
-            layer_looks: HashMap::new(),
+            layers: Default::default(),
             // Its global is made by the backend, which knows the formats.
             dmabuf_state: DmabufState::new(),
             syncobj_state: None,
@@ -298,10 +261,11 @@ impl Wayluck {
             scenes,
             workspaces: Default::default(),
             own_scene,
-            monitors: Vec::new(),
-            entities: Default::default(),
+            seat_id,
+            effects_id,
+            outputs: Default::default(),
+            entities,
             output_management: Default::default(),
-            virtuals: Vec::new(),
             virtual_count: 0,
             start_time: std::time::Instant::now(),
             space: Space::default(),

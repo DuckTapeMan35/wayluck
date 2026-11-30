@@ -1,13 +1,6 @@
-//! Struts: the room an X dock keeps for itself along the screen's edges
-//! (_NET_WM_STRUT_PARTIAL, or the older _NET_WM_STRUT), which windows
-//! should leave it, as a layer-shell bar's exclusive zone.
-
 use crate::Wayluck;
 use smithay::utils::{Logical, Rectangle};
 
-/// How far from each edge of X's screen (the box around all outputs) a
-/// dock keeps, and along which stretch of that edge (first and last pixel,
-/// in X's coordinates).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Strut {
     pub left: u32,
@@ -51,9 +44,6 @@ impl Strut {
         }
     }
 
-    /// What it keeps of usable (an output's room, global coordinates)
-    /// taken away: an edge kept along part of the output moves that edge
-    /// of usable in. screen: X's screen.
     pub fn reserve(
         &self,
         mut usable: Rectangle<i32, Logical>,
@@ -85,13 +75,12 @@ impl Strut {
 }
 
 impl Wayluck {
-    /// usable, less what the shown X docks keep.
     pub fn x_reserve(&self, usable: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
         let screen = (self.space.outputs())
             .filter_map(|o| self.space.output_geometry(o))
             .reduce(|a, b| a.merge(b))
             .unwrap_or_default();
-        let docks = self.x_docks.iter().filter_map(|d| d.x11_surface());
+        let docks = self.x_placed.docks().filter_map(|d| d.x11_surface());
         let struts = docks.filter_map(|x11| self.x_struts.get(&x11.window_id()));
         struts.fold(usable, |usable, strut| strut.reserve(usable, screen))
     }

@@ -1,9 +1,4 @@
-//! For tests only (the test-harness feature): monitors drawn offscreen,
-//! with no window and no GPU needed (a software renderer will do). Nothing
-//! is shown; captures see what's drawn. There's one to start with; tests
-//! plug in more (add_monitor).
-
-use crate::{Wayluck, capture::image_capture, capture::screencopy, render};
+use crate::{Wayluck, capture::image_capture, capture::screencopy, entities::OutputId, render};
 use smithay::{
     backend::{
         allocator::Fourcc,
@@ -116,19 +111,15 @@ pub fn init(
     Ok(())
 }
 
-/// The monitor called name unplugged.
 pub fn remove_monitor(state: &mut Wayluck, name: &str) -> bool {
-    let output = (state.monitors.iter())
-        .map(|m| &m.output)
-        .find(|o| o.name() == name)
-        .cloned();
-    if let Some(output) = &output {
-        state.remove_monitor(output);
+    let id = (state.outputs.monitor_ids())
+        .find(|id| state.outputs.get(*id).is_some_and(|o| o.name() == name));
+    if let Some(id) = id {
+        id.despawn(state);
     }
-    output.is_some()
+    id.is_some()
 }
 
-/// A monitor plugged in, called name, size pixels wide and high.
 pub fn add_monitor(state: &mut Wayluck, name: &str, size: (i32, i32)) {
     let output = Output::new(
         name.to_string(),
@@ -150,5 +141,5 @@ pub fn add_monitor(state: &mut Wayluck, name: &str, size: (i32, i32)) {
         size: size.into(),
         refresh: REFRESH,
     };
-    state.add_monitor(output, mode, Transform::Normal);
+    OutputId::spawn_monitor(state, output, mode, Transform::Normal);
 }

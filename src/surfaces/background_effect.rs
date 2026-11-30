@@ -1,7 +1,3 @@
-//! ext-background-effect: clients asking for what's behind their surfaces
-//! to be blurred, and where. smithay keeps the region in each surface's
-//! state, applied with its commits.
-
 use crate::Wayluck;
 use smithay::{
     desktop::Window,
@@ -29,13 +25,11 @@ pub fn blur_region(window: &Window) -> Option<Vec<Rectangle<i32, Logical>>> {
     surface_blur_region(&surface, window.geometry())
 }
 
-/// Where surface's client asks to blur behind it, as blur_region, from
-/// rect's top left (in the surface's coordinates), inside rect.
 pub fn surface_blur_region(
     surface: &WlSurface,
     rect: Rectangle<i32, Logical>,
 ) -> Option<Vec<Rectangle<i32, Logical>>> {
-    let region = with_states(&surface, |states| {
+    let region = with_states(surface, |states| {
         let mut cached = states
             .cached_state
             .get::<BackgroundEffectSurfaceCachedState>();

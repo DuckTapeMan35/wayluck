@@ -1,15 +1,4 @@
-//! zwlr-foreign-toplevel-management: windows for taskbars with what they show:
-//! titles, app ids, the outputs they're on, their parents, and their states.
-//! Active is the focused one; fullscreen, as the window manager made it;
-//! maximized, covering all its output leaves windows (as a window alone on a workspace does).
-//! What a taskbar asks for (activating, fullscreen) the window manager hears, and
-//! decides; closing asks the window's client, as the window manager would.
-//! The same windows are listed as ext-foreign-toplevel-list lists them.
-
-use crate::{
-    Wayluck,
-    windows::{self, WindowId},
-};
+use crate::{Wayluck, entities::WindowId, windows};
 use smithay::{
     output::Output,
     reexports::{

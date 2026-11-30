@@ -1,12 +1,9 @@
-//! What the window manager takes from clients: key and button
-//! combinations. And where the pointer is, which it hears.
-
 use super::protocol::{
     wayluck_wm_button_binding_v1::{self, WayluckWmButtonBindingV1},
     wayluck_wm_key_binding_v1::{self, WayluckWmKeyBindingV1},
     wayluck_wm_manager_v1,
 };
-use crate::{Wayluck, windows::WindowId};
+use crate::{Wayluck, entities::WindowId};
 use smithay::{
     input::keyboard::{Keysym, ModifiersState},
     reexports::wayland_server::{
@@ -137,10 +134,10 @@ impl Wayluck {
     /// The pointer moved: the window manager hears where, and when it's
     /// over another window.
     pub fn wm_pointer_moved(&mut self, at: Point<f64, Logical>, over: Option<WindowId>) {
-        let Some(manager) = &self.wm.manager else {
+        let Some(seat) = &self.wm.seat else {
             return;
         };
-        manager.pointer_position(at.x.floor() as i32, at.y.floor() as i32);
+        seat.pointer_position(at.x.floor() as i32, at.y.floor() as i32);
         if over == self.wm.hovered {
             return;
         }

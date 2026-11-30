@@ -1,7 +1,7 @@
 //! Sources: what a client may capture, an output or a window (by its
 //! handle from the window list).
 
-use crate::{Wayluck, windows::WindowId};
+use crate::{Wayluck, entities::WindowId};
 use smithay::{
     output::Output,
     reexports::{

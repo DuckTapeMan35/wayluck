@@ -2,7 +2,7 @@
 //! them a surface. The window manager places them, and hears what their
 //! clients ask (names, parent, size limits, fullscreen).
 
-use crate::Wayluck;
+use crate::{Wayluck, entities::WindowId};
 use smithay::{
     desktop::Window,
     xwayland::{X11Surface, xwm::WmWindowProperty},
@@ -27,7 +27,7 @@ pub(super) fn associated(state: &mut Wayluck, window: &X11Surface) {
     if super::docks::is_dock(window) {
         return super::docks::mapped(state, window.clone());
     }
-    let id = state.add_window(Window::new_x11_window(window.clone()));
+    let id = WindowId::spawn(state, Window::new_x11_window(window.clone()));
     tracing::info!(
         "X: window {} is {id} ({:?})",
         window.window_id(),
@@ -58,7 +58,7 @@ pub(super) fn map_request(window: &X11Surface) {
 pub(super) fn unmapped(state: &mut Wayluck, window: &X11Surface) {
     if let Some(id) = state.windows.find_x11(window) {
         tracing::info!("X: window {} ({id}) hidden", window.window_id());
-        state.despawn(id.entity());
+        id.despawn(state);
     }
     if !window.is_override_redirect() {
         let _ = window.set_mapped(false);
@@ -68,7 +68,7 @@ pub(super) fn unmapped(state: &mut Wayluck, window: &X11Surface) {
 pub(super) fn destroyed(state: &mut Wayluck, window: &X11Surface) {
     if let Some(id) = state.windows.find_x11(window) {
         tracing::info!("X: window {} ({id}) gone", window.window_id());
-        state.despawn(id.entity());
+        id.despawn(state);
     }
 }
 

@@ -1,7 +1,5 @@
-use crate::Wayluck;
+use crate::{Wayluck, entities::OutputId};
 use smithay::{
-    backend::input::InputTime,
-    desktop::layer_map_for_output,
     output::{Mode, Output, Scale},
     reexports::{
         wayland_protocols_wlr::output_management::v1::server::{
@@ -114,8 +112,12 @@ impl Wayluck {
     /// moved, or shows another mode): if it did, each client hears what,
     /// with a new serial.
     pub fn output_heads_changed(&mut self) {
-        let shown: Vec<_> = (self.monitors.iter())
-            .map(|m| (m.output.clone(), Shown::of(&m.output, m.enabled())))
+        let outputs = &self.outputs;
+        let shown: Vec<_> = (outputs.monitor_ids())
+            .filter_map(|id| {
+                let output = outputs.get(id)?;
+                Some((output.clone(), Shown::of(output, outputs.is_enabled(id))))
+            })
             .collect();
         let management = &mut self.output_management;
         if management.shown == shown {
@@ -176,7 +178,9 @@ impl Wayluck {
             changed.push((output.clone(), old));
         }
         for output in &disabled {
-            self.enable_monitor(output, false);
+            if let Some(id) = OutputId::of(output) {
+                self.enable_monitor(id, false);
+            }
         }
         for (output, change) in changes {
             let scale = match change.scale.fract() == 0.0 {
@@ -185,8 +189,9 @@ impl Wayluck {
             };
             let mode = Some(change.mode);
             output.change_current_state(mode, Some(change.transform), Some(scale), None);
-            if let Some(monitor) = self.monitors.iter_mut().find(|m| m.output == output) {
-                monitor.placed = Some(change.position);
+            let id = OutputId::of(&output);
+            if let Some(id) = id {
+                self.outputs.placed.insert(id, change.position);
             }
             tracing::info!(
                 "{}: {}x{} at {} mHz, at {:?}, {:?}, scale {}",
@@ -198,7 +203,9 @@ impl Wayluck {
                 change.transform,
                 change.scale
             );
-            self.enable_monitor(&output, true);
+            if let Some(id) = id {
+                self.enable_monitor(id, true);
+            }
         }
         self.monitors_rearranged();
         Outcome::Succeeded
@@ -207,28 +214,6 @@ impl Wayluck {
     /// The backend shows output at mode.
     fn show_mode(&self, output: &Output, mode: Mode) -> bool {
         self.set_mode.as_ref().is_some_and(|set| set(output, mode))
-    }
-
-    /// The monitors were put elsewhere, or changed size: where everything
-    /// goes now.
-    fn monitors_rearranged(&mut self) {
-        let outputs: Vec<Output> = self.monitors().cloned().collect();
-        for output in &outputs {
-            // Bars stretch to the new size; windows get what they leave.
-            layer_map_for_output(output).arrange();
-            self.wm_output_changed(output);
-            self.usable_changed(output);
-        }
-        self.lay_out();
-        // The pointer, if it's off them now: back on one.
-        let pointer = self.seat.get_pointer().unwrap().current_location();
-        let kept = self.keep_on_monitors(pointer, pointer);
-        if kept != pointer {
-            self.move_pointer(kept, InputTime::now());
-        }
-        self.sync_space();
-        self.x_work_area_changed();
-        self.queue_redraw();
     }
 }
 

@@ -1,26 +1,8 @@
-//! ext-image-capture-source and ext-image-copy-capture: the standard way to
-//! capture an output or a single window (screen sharing a window, through
-//! xdg-desktop-portal-wlr). smithay doesn't have them; this does, into
-//! shared memory or into dmabufs, on the GPU.
-//!
-//! A source is an output or a window (by its handle from the window list).
-//! A session on a source says what buffer to give it:
-//! XRGB8888 at the source's size, in shared memory or a dmabuf on wayluck's
-//! GPU (if the backend says which: DmabufTarget), and again if that changes
-//! (a frame made for the old size fails, so the client makes a new buffer).
-//! A session's first frame is copied at
-//! once; each later one once something in the source changed (the session's
-//! own damage tracker says what). A window being captured keeps drawing even
-//! off screen: it gets frame callbacks while it has a session. Cursor
-//! sessions aren't offered yet: they stop at once (paint_cursors draws the
-//! cursor into frames instead).
-//!
-
 mod frames;
 mod sessions;
 mod sources;
 
-use crate::{Wayluck, windows::WindowId};
+use crate::{Wayluck, entities::WindowId};
 pub use frames::capture_frames;
 use smithay::{
     backend::{

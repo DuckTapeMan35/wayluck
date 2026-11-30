@@ -1,10 +1,8 @@
-//! Running nested, as a window in another session: for development. The
-//! window is wayluck's one output.
-
 use crate::{
     Wayluck,
     capture::image_capture::{self, DmabufTarget},
     capture::screencopy,
+    entities::OutputId,
     render,
 };
 use smithay::{
@@ -13,7 +11,6 @@ use smithay::{
         renderer::{ImportDma, damage::OutputDamageTracker, gles::GlesRenderer},
         winit::{self, WinitEvent, WinitGraphicsBackend},
     },
-    desktop::layer_map_for_output,
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::calloop::{EventLoop, ping::make_ping},
     utils::Transform,
@@ -57,7 +54,7 @@ pub fn init(
         },
     );
     // Flipped180: what winit's GL surface needs to come out the right way up.
-    state.add_monitor(output.clone(), mode, Transform::Flipped180);
+    OutputId::spawn_monitor(state, output.clone(), mode, Transform::Flipped180);
 
     // Redraws only what changed since the last frame (nothing yet but the clear).
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
@@ -92,10 +89,8 @@ pub fn init(
                 }
                 output.change_current_state(Some(mode), None, None, None);
                 output.set_preferred(mode);
-                // Bars stretch to the new size; windows get what they leave.
-                layer_map_for_output(&output).arrange();
+                state.monitors_rearranged();
                 state.wm_output_changed(&output);
-                // Virtual outputs stay right of it.
                 state.lay_out();
                 state.queue_redraw();
             }

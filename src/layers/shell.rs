@@ -1,11 +1,4 @@
-//! wlr-layer-shell: bars, wallpapers, notifications, launchers. They aren't
-//! windows, and the window manager doesn't place them: each says which
-//! edges of its output it sticks to and how much room it keeps for itself
-//! (its exclusive zone). wayluck lays them out (smithay's LayerMap), and
-//! what they leave is where the window manager may put windows: its
-//! output's usable area.
-
-use crate::Wayluck;
+use crate::{Wayluck, entities::LayerId};
 use smithay::{
     desktop::{LayerSurface, WindowSurfaceType, layer_map_for_output},
     output::Output,
@@ -47,13 +40,7 @@ impl WlrLayerShellHandler for Wayluck {
             return;
         };
         tracing::info!("layer surface {namespace:?} on {}", output.name());
-        let layer = LayerSurface::new(surface, namespace);
-        let mapped = layer_map_for_output(&output).map_layer(&layer);
-        match mapped {
-            // The window manager hears of it.
-            Ok(()) => self.wm_layer_added(&layer, &output),
-            Err(e) => tracing::warn!("a layer surface: {e}"),
-        }
+        LayerId::spawn(self, LayerSurface::new(surface, namespace), &output);
     }
 
     /// A bar's menu: placed by its positioner, relative to the bar (popups
@@ -62,28 +49,12 @@ impl WlrLayerShellHandler for Wayluck {
 
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
         layer_died(surface.wl_surface());
-        self.wm_layer_closed(surface.wl_surface());
-        self.layer_looks.remove(surface.wl_surface());
-        let found = self.space.outputs().find_map(|output| {
-            let map = layer_map_for_output(output);
-            let layer = map
-                .layers()
-                .find(|l| l.layer_surface() == &surface)
-                .cloned();
-            layer.map(|layer| (output.clone(), layer))
-        });
-        if let Some((output, layer)) = found {
-            layer_map_for_output(&output).unmap_layer(&layer);
-            self.layer_gone(&layer);
-            self.layers_changed(&output);
+        if let Some(id) = LayerId::of(surface.wl_surface()) {
+            id.despawn(self);
         }
     }
 }
 
-/// After a commit: if it's a layer surface's, its output's layers are laid
-/// out again (it may have changed its size or zone), and its first commit is
-/// answered with its first configure, and it may take or give back the keyboard.
-/// false: it isn't one.
 pub fn layer_committed(state: &mut Wayluck, surface: &WlSurface) -> bool {
     let output = state.space.outputs().find(|o| {
         layer_map_for_output(o)

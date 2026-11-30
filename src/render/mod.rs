@@ -1,5 +1,3 @@
-//! Drawing a frame, whatever the backend: nested (winit) or on hardware (DRM).
-
 pub mod blur;
 pub mod cursor;
 pub mod resized;
@@ -10,10 +8,9 @@ pub mod text;
 
 use crate::{
     Wayluck,
+    entities::{LayerId, WindowId, scenes::Scene},
     layers::{Side, look::Look},
     surfaces::background_effect::{blur_region, surface_blur_region},
-    windows::WindowId,
-    wm::scenes::Scene,
 };
 use resized::Resized;
 use rounded::{ClipIds, ClippedSurface};
@@ -42,7 +39,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The parts of an output that changed, in its pixels; None: nothing did.
 pub type Damage = Option<Vec<Rectangle<i32, Physical>>>;
 
 /// The background, where no window is.
@@ -60,9 +56,6 @@ render_elements! {
     Blur = blur::BlurElement,
 }
 
-/// Draw output into a framebuffer (nested: the window's), over the clear
-/// colour. Returns what changed since the frame `age` frames ago (0:
-/// unknown, all of it).
 pub fn render_output<R>(
     state: &mut Wayluck,
     output: &Output,
@@ -75,16 +68,11 @@ where
     R: Renderer + ImportAll + ImportMem + AsGles,
     R::TextureId: Clone + Texture + Send + 'static,
 {
-    // Front to back: the top window first, its border just behind it, so a
-    // window's border never covers the window above it.
     let elements = elements(state, output, renderer);
     let result = damage_tracker.render_output(renderer, framebuffer, age, &elements, CLEAR)?;
     Ok(result.damage.cloned())
 }
 
-/// What output shows, front to back: the cursor (where wayluck draws it),
-/// bars and overlays, the windows of the scene it shows with their borders,
-/// then wallpapers and what else is below windows. Each backend draws these its own way.
 pub fn elements<R>(state: &mut Wayluck, output: &Output, renderer: &mut R) -> Vec<Element<R>>
 where
     R: Renderer + ImportAll + ImportMem + AsGles,
@@ -96,8 +84,6 @@ where
 
     let scale = Scale::from(output.current_scale().fractional_scale());
 
-    // Front to back: the top window first, its border just behind it, so a
-    // window's border never covers the window above it.
     let mut elements: Vec<Element<R>> = Vec::new();
 
     let pointer = state.seat.get_pointer().unwrap().current_location();
@@ -107,7 +93,6 @@ where
         elements.extend(state.cursor.elements(renderer, at, scale));
     }
 
-    // The picker, while it's up here, covers everything else.
     if let Some(picker) = state.picker_elements(output, renderer) {
         elements.extend(picker);
         return elements;
@@ -117,10 +102,6 @@ where
     elements
 }
 
-/// What output shows under the cursor and the picker, front to back, drawn
-/// from its top left corner at scale: bars and overlays, the windows of the
-/// scene it shows with their borders, then wallpapers and what else is
-/// below windows.
 pub fn output_elements<R>(
     state: &mut Wayluck,
     output: &Output,
@@ -136,39 +117,30 @@ where
     };
     let mut elements = Vec::new();
 
-    // Bars and overlays above windows; then the windows; then what's below.
-    // A virtual output's are its template's.
     let layers_from = state.layers_from(output);
     let above = state.layers(output, Side::Above);
     let whole = Rectangle::from_size(area.size.to_physical_precise_round(scale));
-    // What's blurred behind (windows, layer surfaces): where in elements
-    // what's below each starts, and where it is, top first.
     let mut blurred = Vec::new();
     if let Some(from) = &layers_from {
-        let looks = &mut state.layer_looks;
+        let looks = &mut state.layers.looks;
         let drawing = (&mut elements, &mut blurred);
         layer_elements(from, renderer, scale, above, looks, drawing);
     }
 
-    // X's menus and tooltips, where they put themselves
-    // (only while X has the keyboard). The last mapped on top.
-    for menu in state.x_menus_shown().iter().rev() {
+    for menu in state.x_menus_shown().rev() {
         if let Some(x11) = menu.x11_surface() {
             let at = x11.last_configure().loc - area.loc;
             elements.extend(window_elements(renderer, menu, at, scale, 0, None));
         }
     }
 
-    // X's docks, where they put themselves, below its menus.
-    for dock in state.x_docks.iter().rev() {
+    for dock in state.x_placed.docks().rev() {
         if let Some(x11) = dock.x11_surface() {
             let at = x11.last_configure().loc - area.loc;
             elements.extend(window_elements(renderer, dock, at, scale, 0, None));
         }
     }
 
-    // The windows of the scene it shows, where they are in it: the scene
-    // is drawn from the output's corner. Top window first.
     let shown: Vec<_> = (state.scenes.shown_on(output))
         .map(|scene| scene.windows().rev().collect())
         .unwrap_or_default();
@@ -178,13 +150,10 @@ where
             continue;
         };
 
-        // On its way somewhere: drawn where it is now, stretched to that size (whatever size its client drew).
         let size = window.geometry().size;
         let moving = state.windows.animated_at(id, now);
-        // Not: where it's placed, from the edge that stays while its client catches up with a resize.
         let still = (state.windows.drawn_from(id, at, size), size);
         let (at, drawn_size) = moving.map_or(still, |r| (r.loc, r.size));
-        // The window, then its border behind it (with its corners' radius).
         let border = state.windows.border_mut(id);
         let radius = border.as_ref().map_or(0, |b| b.radius);
         let ids = border.map(|b| &mut b.clip_ids);
@@ -254,26 +223,22 @@ where
         }
     }
 
-    // The outlines on the scene it shows, behind its windows: they're
-    // around them (and a floating window over one hides it).
     if let Some(scene) = state.scenes.shown_on_mut(output) {
         elements.extend(outline_elements(renderer, scene));
     }
 
     let below = state.layers(output, Side::Below);
     if let Some(from) = &layers_from {
-        let looks = &mut state.layer_looks;
+        let looks = &mut state.layers.looks;
         let drawing = (&mut elements, &mut blurred);
         layer_elements(from, renderer, scale, below, looks, drawing);
     }
 
-    // Each blur, behind what's blurred: the lowest first, so what's above it
-    // blurs it too.
     let strength = state.windows.blur;
     for b in blurred.into_iter().rev() {
         let behind = match &b.whose {
             Whose::Window(id) => state.windows.behind_mut(*id),
-            Whose::Layer(surface) => match state.layer_looks.get_mut(surface) {
+            Whose::Layer(id) => match state.layers.looks.get_mut(id) {
                 Some(look) => &mut look.behind,
                 None => continue,
             },
@@ -296,8 +261,6 @@ where
     elements
 }
 
-/// A window, its rectangle's top left at `at` (on the output): its popups,
-/// then its surfaces with the rectangle's corners cut off, rounded radius pixels.
 pub fn window_elements<R>(
     renderer: &mut R,
     window: &Window,
@@ -318,9 +281,6 @@ where
     surface_elements(renderer, &surface, geometry.loc, rect, scale, radius, ids)
 }
 
-/// A surface (a window's, a layer surface's) drawn so that the rectangle
-/// corner (in its own coordinates) is at rect's top left: its popups, then
-/// its surfaces with rect's corners cut off, rounded radius pixels.
 fn surface_elements<R>(
     renderer: &mut R,
     surface: &WlSurface,
@@ -336,7 +296,6 @@ where
 {
     let drawn_at = (rect.loc - corner).to_physical_precise_round(scale);
     let mut elements = Vec::new();
-    // Popups first (they're above), whole.
     for (popup, offset) in PopupManager::popups_for_surface(surface) {
         let popup_at =
             drawn_at + (corner + offset - popup.geometry().loc).to_physical_precise_round(scale);
@@ -386,8 +345,6 @@ where
     elements
 }
 
-/// The outlines on a scene (rounded::Outline), last first, as they're drawn
-/// from the corner of an output that shows it.
 fn outline_elements<R: AsGles>(renderer: &mut R, scene: &mut Scene) -> Vec<Element<R>> {
     let drawn: Vec<_> = scene
         .outlines
@@ -434,32 +391,25 @@ fn outline_elements<R: AsGles>(renderer: &mut R, scene: &mut Scene) -> Vec<Eleme
         .collect()
 }
 
-/// Something blurred behind, from where in an output's elements what's below
-/// it starts.
 struct Blurred {
     at: usize,
     whose: Whose,
-    /// Where it is on the output.
     rect: Rectangle<i32, Physical>,
     part: blur::Part,
-    /// Its corners' radius.
     radius: f64,
 }
 
-/// Whose blur it is: kept from frame to frame.
 enum Whose {
     Window(WindowId),
-    Layer(WlSurface),
+    Layer(LayerId),
 }
 
-/// The layer surfaces of `layers` on output (with their popups), front
-/// first, onto elements; those blurred behind, onto blurred.
 fn layer_elements<R>(
     output: &Output,
     renderer: &mut R,
     scale: Scale<f64>,
     layers: &[Layer],
-    looks: &mut HashMap<WlSurface, Look>,
+    looks: &mut HashMap<LayerId, Look>,
     (elements, blurred): (&mut Vec<Element<R>>, &mut Vec<Blurred>),
 ) where
     R: Renderer + ImportAll + ImportMem + AsGles,
@@ -473,9 +423,12 @@ fn layer_elements<R>(
                 continue;
             };
             let surface = surface.wl_surface();
+            let Some(id) = LayerId::of(surface) else {
+                continue;
+            };
             // Blurred behind where the window manager says, or where its
             // client asks (if the window manager leaves that to it).
-            let mode = looks.get(surface).map_or(blur::Mode::Client, |l| l.blur);
+            let mode = looks.get(&id).map_or(blur::Mode::Client, |l| l.blur);
             let part = match mode {
                 blur::Mode::On => Some(blur::Part::Whole),
                 blur::Mode::Off => None,
@@ -490,13 +443,10 @@ fn layer_elements<R>(
                         })
                 }
             };
-            // Its blur's kept with its look, from frame to frame.
             let mut look = match part {
-                Some(_) => Some(looks.entry(surface.clone()).or_default()),
-                None => looks.get_mut(surface),
+                Some(_) => Some(looks.entry(id).or_default()),
+                None => looks.get_mut(&id),
             };
-            // As the window manager has it look: its corners cut off, its
-            // shadow behind it.
             let radius = look.as_ref().map_or(0, |l| l.radius);
             let ids = look.as_deref_mut().map(|l| &mut l.clip_ids);
             let corner = Point::default();
@@ -506,7 +456,7 @@ fn layer_elements<R>(
             if let Some(part) = part {
                 blurred.push(Blurred {
                     at: elements.len(),
-                    whose: Whose::Layer(surface.clone()),
+                    whose: Whose::Layer(id),
                     rect: rect.to_physical_precise_round(scale),
                     part,
                     radius: radius as f64 * scale.x,
@@ -535,7 +485,7 @@ pub fn frame_done(state: &mut Wayluck, output: &Output) {
             Some(output.clone())
         });
     }
-    for menu in state.x_menus.iter().chain(&state.x_docks) {
+    for menu in state.x_placed.menus().chain(state.x_placed.docks()) {
         menu.send_frame(output, now, Some(Duration::ZERO), |_, _| {
             Some(output.clone())
         });
@@ -554,28 +504,18 @@ pub fn frame_done(state: &mut Wayluck, output: &Output) {
     }
     drop(map);
     state.popups.cleanup();
-    // Windows on their way somewhere: drawn again (and once more when
-    // they get there, where they're placed).
     if state.windows.animations_going(Instant::now()) {
         state.queue_redraw();
     }
 }
 
-/// A window's border, drawn around it: outside what it shows, so it fits
-/// whatever size the client really drew at. Its corners are rounded.
 pub struct Border {
     width: i32,
     /// Top, right, bottom, left: 0xAARRGGBB.
     colors: [u32; 4],
-    /// Drawn by the border shader: kept from frame to frame,
-    /// so the damage tracker knows when it really changed. Made when it's
-    /// first drawn.
     shader: Option<PixelShaderElement>,
-    /// How round the window's corners are, and the border's with them.
     pub radius: u32,
-    /// The ids its surfaces are drawn under, while radius stays the same.
     pub clip_ids: ClipIds,
-    /// Its width or colours changed since the shader was told.
     changed: bool,
 }
 
@@ -605,8 +545,6 @@ impl Border {
         }
     }
 
-    /// What it and the window inside it cover: content grown by its width,
-    /// and how round that's corners are.
     pub fn outer(&self, content: Rectangle<i32, Logical>) -> (Rectangle<i32, Logical>, u32) {
         let w = self.width.max(0);
         let radius = if self.radius > 0 {
@@ -621,13 +559,10 @@ impl Border {
         )
     }
 
-    /// How far it reaches past the window, each side.
     pub fn width(&self) -> u32 {
         self.width.max(0) as u32
     }
 
-    /// It around content (in global coordinates), on an output whose top
-    /// left is origin; None if it has no width (or can't be drawn).
     fn element<R: AsGles>(
         &mut self,
         renderer: &mut R,

@@ -2,8 +2,9 @@
 //! it doesn't show them anywhere until something places them.
 
 use crate::{
-    Wayluck, layers,
-    windows::{self, Windows},
+    Wayluck,
+    entities::{WindowId, windows::Windows},
+    layers, windows,
 };
 use smithay::{
     desktop::Window,
@@ -20,14 +21,14 @@ impl XdgShellHandler for Wayluck {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        let id = self.add_window(Window::new_wayland_window(surface));
+        let id = WindowId::spawn(self, Window::new_wayland_window(surface));
         tracing::info!("new window {id}");
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         if let Some(id) = Windows::id_of(surface.wl_surface()) {
             tracing::info!("window {id} closed: {}", title_of(&surface));
-            self.despawn(id.entity());
+            id.despawn(self);
         }
     }
 

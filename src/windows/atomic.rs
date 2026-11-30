@@ -1,13 +1,8 @@
-//! Showing a transaction all at once. Clients redraw at a new size in their
-//! own time; a transaction that resizes windows waits for them: each one's
-//! redraw is held back when it comes, and once all have come (or time's up)
-//! they're let through together, with the rest of the transaction, so one
-//! frame shows the whole new layout.
-
 use crate::{
     Wayluck,
+    entities::{Entity, WindowId, windows::Windows},
     surfaces::compositor_state_of,
-    windows::{Change, WindowId, Windows, names},
+    windows::{Change, names},
     wm::protocol::wayluck_wm_transaction_v1::WayluckWmTransactionV1,
 };
 use smithay::{
@@ -47,16 +42,11 @@ const X_COMMIT: Duration = Duration::from_millis(20);
 
 /// A transaction waiting for clients to redraw.
 pub struct Pending {
-    /// What's shown once they have: positions, hides, focus, borders.
     changes: Vec<Change>,
-    /// Hears applied then.
-    tx: Option<WayluckWmTransactionV1>,
-    /// Windows whose redraw hasn't come yet, and which redraw it is.
+    tx: WayluckWmTransactionV1,
+    changed: HashSet<Entity>,
     waiting: HashMap<WindowId, Redraw>,
-    /// X windows whose clients said they've drawn: not waited for, but
-    /// what Xwayland commits of them waits with the rest.
     drawn_x: HashSet<WindowId>,
-    /// Set when it's shown: the redraws held back go through.
     shown: Arc<AtomicBool>,
     /// Clients with a redraw held back, to tell when it goes through.
     held: Vec<Client>,
@@ -94,12 +84,14 @@ impl Wayluck {
         &mut self,
         waiting: HashMap<WindowId, Redraw>,
         changes: Vec<Change>,
-        tx: Option<WayluckWmTransactionV1>,
+        tx: WayluckWmTransactionV1,
+        changed: HashSet<Entity>,
     ) {
+        let this = tx.clone();
         let timeout = self
             .loop_handle
-            .insert_source(Timer::from_duration(PATIENCE), |_, _, state| {
-                let Some(p) = &mut state.pending else {
+            .insert_source(Timer::from_duration(PATIENCE), move |_, _, state| {
+                let Some(p) = state.pending.iter_mut().find(|p| p.tx == this) else {
                     return TimeoutAction::Drop;
                 };
                 // Waiting for a new window's first frame: on, looking again
@@ -118,14 +110,15 @@ impl Wayluck {
                     .map(|w| (names(w), w.geometry().size.is_empty()))
                     .collect();
                 tracing::debug!("transaction: too slow (names, never drawn): {slow:?}");
-                state.show_pending();
+                state.show_pending(&this);
                 TimeoutAction::Drop
             })
             .ok();
         tracing::debug!("transaction: waiting for {} client(s)", waiting.len());
-        self.pending = Some(Pending {
+        self.pending.push(Pending {
             changes,
             tx,
+            changed,
             waiting,
             drawn_x: HashSet::new(),
             shown: Arc::new(AtomicBool::new(false)),
@@ -135,14 +128,13 @@ impl Wayluck {
         });
     }
 
-    /// Before a commit of a window's surface (a pre-commit hook): if it's the
-    /// redraw a transaction waits for, it's held back until the transaction
-    /// is shown.
     pub fn hold_back(&mut self, surface: &WlSurface) {
-        let Some(p) = &mut self.pending else {
+        let Some(id) = Windows::id_of(surface) else {
             return;
         };
-        let Some(id) = Windows::id_of(surface) else {
+        let p = (self.pending.iter_mut())
+            .find(|p| p.drawn_x.contains(&id) || p.waiting.contains_key(&id));
+        let Some(p) = p else {
             return;
         };
         if p.drawn_x.contains(&id) {
@@ -177,23 +169,18 @@ impl Wayluck {
         }
         p.waiting.remove(&id);
         if p.waiting.is_empty() {
-            // The last one: show it all, once this commit is done.
-            self.loop_handle.insert_idle(|state| state.show_pending());
+            let tx = p.tx.clone();
+            self.loop_handle
+                .insert_idle(move |state| state.show_pending(&tx));
         }
     }
 
-    /// An X window's client said it has drawn at the size it was told.
-    /// Xwayland commits what it drew at once, and that's the redraw waited
-    /// for; but if nothing changed on screen no commit comes, so it's only
-    /// waited for a moment.
     pub fn x_synced(&mut self, window: &X11Surface) {
         let Some(id) = self.windows.find_x11(window) else {
             return;
         };
-        let Some(p) = &mut self.pending else {
-            return;
-        };
-        let Some(Redraw::Synced(size)) = p.waiting.get(&id).copied() else {
+        let redraw = self.pending.iter().find_map(|p| p.waiting.get(&id));
+        let Some(&Redraw::Synced(size)) = redraw else {
             return;
         };
         // An earlier size: the one waited for may be held back in smithay
@@ -215,39 +202,53 @@ impl Wayluck {
             .insert_source(Timer::from_duration(X_COMMIT), late);
     }
 
-    /// No commit came from X window id after its client said it drew at
-    /// size: nothing changed on screen. It isn't waited for; what Xwayland
-    /// commits of it later waits with the rest.
     fn x_drew_nothing(&mut self, id: WindowId, size: Size<i32, Logical>) {
-        let Some(p) = &mut self.pending else {
-            return;
-        };
-        if p.waiting.get(&id) != Some(&Redraw::Synced(size)) {
+        let p =
+            (self.pending.iter_mut()).find(|p| p.waiting.get(&id) == Some(&Redraw::Synced(size)));
+        let Some(p) = p else {
             return; // its commit came
-        }
+        };
         p.waiting.remove(&id);
         p.drawn_x.insert(id);
         if p.waiting.is_empty() {
-            self.loop_handle.insert_idle(|state| state.show_pending());
+            let tx = p.tx.clone();
+            self.loop_handle
+                .insert_idle(move |state| state.show_pending(&tx));
         }
     }
 
-    /// A window closed: a transaction waiting for it waits no more.
     pub fn stop_waiting_for(&mut self, id: WindowId) {
-        let Some(p) = &mut self.pending else {
+        let Some(p) = self
+            .pending
+            .iter_mut()
+            .find(|p| p.waiting.contains_key(&id))
+        else {
             return;
         };
-        if p.waiting.remove(&id).is_some() && p.waiting.is_empty() {
-            self.loop_handle.insert_idle(|state| state.show_pending());
+        p.waiting.remove(&id);
+        if p.waiting.is_empty() {
+            let tx = p.tx.clone();
+            self.loop_handle
+                .insert_idle(move |state| state.show_pending(&tx));
         }
     }
 
-    /// Show the waiting transaction now: the redraws held back go through,
-    /// and the rest of it is applied with them.
-    pub fn show_pending(&mut self) {
-        let Some(p) = self.pending.take() else {
+    pub fn in_flight(&self, objects: &HashSet<Entity>) -> bool {
+        (self.pending.iter()).any(|p| !p.changed.is_disjoint(objects))
+    }
+
+    pub fn show_all_pending(&mut self) {
+        while let Some(p) = self.pending.first() {
+            let tx = p.tx.clone();
+            self.show_pending(&tx);
+        }
+    }
+
+    fn show_pending(&mut self, tx: &WayluckWmTransactionV1) {
+        let Some(i) = self.pending.iter().position(|p| p.tx == *tx) else {
             return;
         };
+        let p = self.pending.remove(i);
         if let Some(t) = p.timeout {
             self.loop_handle.remove(t);
         }
@@ -260,8 +261,6 @@ impl Wayluck {
             }
         }
         self.show(p.changes);
-        if let Some(tx) = p.tx {
-            tx.applied();
-        }
+        p.tx.applied();
     }
 }

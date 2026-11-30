@@ -1,15 +1,10 @@
-//! The picker, drawn by wayluck itself over one monitor: a tile for each
-//! thing that can be shared, showing it live, shrunk to fit, with its name
-//! under it; the one selected highlighted. While it's up it has the keyboard and the
-//! pointer; no client sees either.
-
 use crate::{
     Wayluck,
+    entities::{SceneId, WindowId, scenes::Scene},
     render::{
         self, Element, argb, resized::Resized, rounded::ClipIds, shaders::AsGles, text::Text,
     },
-    windows::{self, WindowId},
-    wm::scenes::{Scene, SceneId},
+    windows,
 };
 use smithay::{
     backend::{
@@ -162,7 +157,7 @@ impl Wayluck {
             Choice::Workspace(scene) => (self.picking.offers.iter())
                 .find(|o| o.scene == *scene)
                 .map_or_else(
-                    || format!("Workspace {}", scene.number()),
+                    || format!("Workspace {}", u32::from(*scene)),
                     |o| o.name.clone(),
                 ),
             Choice::Window(id) => {

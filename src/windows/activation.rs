@@ -3,7 +3,7 @@
 //! manager hears it asked, and decides; without, the window only wants
 //! the user's attention, until it's focused.
 
-use crate::{Wayluck, windows::Windows};
+use crate::{Wayluck, entities::windows::Windows};
 use smithay::{
     input::Seat,
     reexports::wayland_server::{DisplayHandle, protocol::wl_surface::WlSurface},

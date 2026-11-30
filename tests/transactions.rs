@@ -54,7 +54,7 @@ fn a_new_window_is_shown_with_the_room_made_for_it() {
 }
 
 #[test]
-fn one_committed_too_soon_fails_and_leaves_the_last_one_whole() {
+fn one_changing_a_window_being_waited_for_fails_and_leaves_the_other_whole() {
     const LEFT: (i32, i32, i32, i32) = (0, 0, 300, 300);
     const RIGHT: (i32, i32, i32, i32) = (300, 0, 300, 300);
     let mut session = Session::start();
@@ -68,16 +68,45 @@ fn one_committed_too_soon_fails_and_leaves_the_last_one_whole() {
     wm.place_together(&[(first, LEFT, true), (second, RIGHT, true)], true);
 
     // While wayluck waits for the second window to draw.
-    wm.focus_without_waiting(first);
+    wm.border_without_waiting(first, 2, 0xffff0000);
     wait_for(
         || (wm.failed() == 1).then_some(()),
-        "the one committed too soon to fail",
+        "the one changing the first window to fail",
     );
     wait_for(
         || (shown(&mut session, "first") == Some(LEFT)).then_some(()),
         "the first window to move over",
     );
     assert_eq!(shown(&mut session, "second"), Some(RIGHT));
+}
+
+#[test]
+fn one_changing_something_else_doesnt_wait_for_another() {
+    const LEFT: (i32, i32, i32, i32) = (0, 0, 300, 300);
+    const RIGHT: (i32, i32, i32, i32) = (300, 0, 300, 300);
+    let mut session = Session::start();
+    let wm = Wm::start(&session);
+    let _first = Window::titled(&session, 0xff00ff00, "first");
+    let first = wm.window("first").id;
+    session.window("first");
+    wm.stop_placing();
+    let _second = Window::slow(&session, 0xff0000ff, "second", Duration::from_millis(400));
+    let second = wm.window("second").id;
+    wm.place_together(&[(first, LEFT, true), (second, RIGHT, true)], true);
+    let applied = wm.applied();
+
+    // The seat, while wayluck waits for the second window to draw.
+    wm.focus_without_waiting(first);
+    wait_for(
+        || (wm.applied() == applied + 1).then_some(()),
+        "the focus to be applied",
+    );
+    assert_ne!(shown(&mut session, "first"), Some(LEFT));
+    wait_for(
+        || (shown(&mut session, "first") == Some(LEFT)).then_some(()),
+        "the first window to move over",
+    );
+    assert_eq!(wm.failed(), 0);
 }
 
 #[test]

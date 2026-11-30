@@ -15,7 +15,7 @@ use smithay::{
     wayland::shell::xdg::{PopupSurface, PositionerState},
 };
 
-use crate::{Wayluck, windows::Windows};
+use crate::{Wayluck, entities::windows::Windows};
 
 impl Wayluck {
     /// A client made a popup: placed, and kept with its window.

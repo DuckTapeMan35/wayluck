@@ -107,25 +107,22 @@ fn run(command: &str, state: &mut Wayluck) -> String {
                 .collect();
             windows.join("; ")
         }
-        // X's menus and tooltips with something drawn, and whether they're
-        // shown.
         ["x-menus"] => {
-            let shown = state.x_menus_shown();
-            let menus: Vec<String> = (state.x_menus.iter())
+            let shown = state.x_has_keyboard();
+            let menus: Vec<String> = (state.x_placed.menus())
                 .filter(|m| drawn(m))
                 .filter_map(|m| {
                     let x11 = m.x11_surface()?;
                     let rect = x11.last_configure();
                     let (x, y, width, height) = (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h);
-                    let how = if shown.contains(m) { "shown" } else { "hidden" };
+                    let how = if shown { "shown" } else { "hidden" };
                     Some(format!("{}@{x},{y},{width}x{height} {how}", x11.title()))
                 })
                 .collect();
             menus.join("; ")
         }
-        // X's docks, where they are.
         ["x-docks"] => {
-            let docks: Vec<String> = (state.x_docks.iter())
+            let docks: Vec<String> = (state.x_placed.docks())
                 .filter_map(|d| {
                     let x11 = d.x11_surface()?;
                     let rect = x11.last_configure();
@@ -157,7 +154,7 @@ fn run(command: &str, state: &mut Wayluck) -> String {
                     .map(|(choice, rect, selected)| {
                         let what = match choice {
                             Choice::Monitor(output) => format!("monitor {}", output.name()),
-                            Choice::Workspace(scene) => format!("workspace {}", scene.number()),
+                            Choice::Workspace(scene) => format!("workspace {}", u32::from(scene)),
                             Choice::Window(id) => format!("window {}", u32::from(id)),
                         };
                         let (x, y, w, h) = (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h);

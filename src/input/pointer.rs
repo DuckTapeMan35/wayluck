@@ -4,8 +4,8 @@
 
 use crate::{
     Wayluck,
+    entities::{WindowId, windows::Windows},
     layers::Side,
-    windows::{WindowId, Windows},
     wm,
 };
 use smithay::{

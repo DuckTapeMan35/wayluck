@@ -1,50 +1,42 @@
-//! Windows, as the window manager sees them: told of once, with what their
-//! clients set up and change (names, parent, size limits), and what they
-//! ask for (focus, fullscreen). It may ask a window to close.
-
 use super::{
     protocol::wayluck_wm_window_v1::{self, WayluckWmWindowV1},
-    workspaces::WorkspaceId,
+    scene_of,
+    transaction::{add, curve_setting, mode_of, spec, spring},
+    workspaces::workspace_of,
 };
 use crate::{
     Wayluck,
-    windows::{self, Kind, WindowId},
+    entities::{WindowId, WorkspaceId},
+    windows::{self, Change, Kind},
 };
 use smithay::{
     reexports::{
-        wayland_server::{Client, DataInit, Dispatch, DisplayHandle, Resource, backend::ClientId},
+        wayland_server::{
+            Client, DataInit, Dispatch, DisplayHandle, Resource, WEnum, backend::ClientId,
+        },
         x11rb::properties::AspectRatio,
     },
+    utils::Rectangle,
     wayland::{compositor::with_states, seat::WaylandFocus, shell::xdg::SurfaceCachedState},
 };
 use std::cell::Cell;
 
-/// On a window's surface: its client asked to be fullscreen before its
-/// window manager knew the window.
 #[derive(Default)]
 struct EarlyFullscreen(Cell<bool>);
 
-/// On a window's surface: the size limits its window manager last heard.
 #[derive(Default)]
 struct SentHints(Cell<Option<[i32; 4]>>);
 
-/// On a window's surface: the kind its window manager last heard.
 #[derive(Default)]
 struct SentKind(Cell<Option<Kind>>);
 
-/// On a window's surface: the hints its window manager last heard.
 #[derive(Default)]
 struct SentWants(Cell<Option<u32>>);
 
-/// On a window's surface: whether its window manager last heard it wants
-/// attention.
 #[derive(Default)]
 struct SentAttention(Cell<Option<bool>>);
 
 impl Wayluck {
-    /// Tell the window manager (if any) about a window, once, with what its
-    /// client set up so far: its names, parent, size limits, and whether it
-    /// asked to be fullscreen.
     pub fn wm_window_added(&mut self, id: WindowId) {
         if self.wm.windows.contains_key(&id) {
             return;
@@ -84,8 +76,6 @@ impl Wayluck {
         self.wm_told(id);
     }
 
-    /// The window manager's been told something about window id: it hears
-    /// that's all, once the loop has handled all there was (wm_windows_done).
     fn wm_told(&self, id: WindowId) {
         let mut told = self.wm.told.borrow_mut();
         if !told.contains(&id) {
@@ -93,8 +83,6 @@ impl Wayluck {
         }
     }
 
-    /// Each window the window manager's been told about since: that's all,
-    /// for now.
     pub fn wm_windows_done(&self) {
         for id in self.wm.told.take() {
             if let Some(resource) = self.wm.windows.get(&id) {
@@ -103,8 +91,6 @@ impl Wayluck {
         }
     }
 
-    /// Whether it wants the user's attention, if that changed since the
-    /// window manager last heard.
     pub fn wm_window_attention(&self, id: WindowId) {
         let Some(resource) = self.wm.windows.get(&id) else {
             return;
@@ -123,8 +109,6 @@ impl Wayluck {
         });
     }
 
-    /// The user's seen it: it's focused. What it wanted attention for is
-    /// over (an X window's urgency is its client's to clear).
     pub fn attention_seen(&mut self, id: WindowId) {
         self.windows.asked_attention.remove(&id);
         let x11 = self.windows.get(id).and_then(|w| w.x11_surface().cloned());
@@ -136,16 +120,12 @@ impl Wayluck {
         self.wm_window_attention(id);
     }
 
-    /// Something asked, with the right to, for a window to be brought
-    /// forward: the window manager hears so, and decides.
     pub fn wm_activate_request(&self, id: WindowId) {
         if let Some(resource) = self.wm.windows.get(&id) {
             resource.activate_request();
         }
     }
 
-    /// Something asked for window id to be on workspace (None: all): the
-    /// window manager hears so, and decides.
     pub fn wm_workspace_request(&self, id: WindowId, workspace: Option<WorkspaceId>) {
         let Some(resource) = self.wm.windows.get(&id) else {
             return;
@@ -160,8 +140,6 @@ impl Wayluck {
         resource.workspace_request(workspace);
     }
 
-    /// How its client would like it kept, if that changed since the window
-    /// manager last heard.
     pub fn wm_window_hints(&self, id: WindowId) {
         let Some(resource) = self.wm.windows.get(&id) else {
             return;
@@ -197,8 +175,6 @@ impl Wayluck {
         });
     }
 
-    /// A window's parent changed: the window manager hears the new one
-    /// (none, if the parent isn't a window it knows).
     pub fn wm_window_parent(&self, id: WindowId) {
         let Some(resource) = self.wm.windows.get(&id) else {
             return;
@@ -210,8 +186,6 @@ impl Wayluck {
         self.wm_window_kind(id);
     }
 
-    /// What kind of window it is, if that changed since the window manager
-    /// last heard.
     pub fn wm_window_kind(&self, id: WindowId) {
         let Some(resource) = self.wm.windows.get(&id) else {
             return;
@@ -239,8 +213,6 @@ impl Wayluck {
         });
     }
 
-    /// A window's size limits, if they changed since the window manager
-    /// last heard them.
     pub fn wm_size_hints(&self, id: WindowId) {
         let Some(resource) = self.wm.windows.get(&id) else {
             return;
@@ -274,7 +246,6 @@ impl Wayluck {
         });
     }
 
-    /// A window's title changed: the window manager hears the new one.
     pub fn wm_window_title(&mut self, id: WindowId) {
         if let Some((resource, (Some(title), _))) = self.wm_window_names(id) {
             resource.title(title);
@@ -282,7 +253,6 @@ impl Wayluck {
         }
     }
 
-    /// A window's app id changed: the window manager hears the new one.
     pub fn wm_window_app_id(&mut self, id: WindowId) {
         if let Some((resource, (_, Some(app_id)))) = self.wm_window_names(id) {
             resource.app_id(app_id);
@@ -290,21 +260,17 @@ impl Wayluck {
         }
     }
 
-    /// The window manager's object for a window, and the window's names.
     fn wm_window_names(&self, id: WindowId) -> Option<(&WayluckWmWindowV1, windows::Names)> {
         let resource = self.wm.windows.get(&id)?;
         Some((resource, windows::names(self.windows.get(id)?)))
     }
 
-    /// The user clicked a window: the window manager hears so, and decides
-    /// about focus.
     pub fn wm_focus_request(&self, id: WindowId) {
         if let Some(resource) = self.wm.windows.get(&id) {
             resource.focus_request();
         }
     }
 
-    /// Ask window id's client to close it: it may, or not.
     pub fn close_window(&self, id: WindowId) {
         let Some(window) = self.windows.get(id) else {
             return;
@@ -318,11 +284,8 @@ impl Wayluck {
         }
     }
 
-    /// A window's client asked to be fullscreen, or to stop: the window
-    /// manager hears so, and decides. false: there's none to ask.
     pub fn wm_fullscreen_request(&self, id: WindowId, on: bool) -> bool {
         let Some(resource) = self.wm.windows.get(&id) else {
-            // Before its first commit: the window manager hears it with the window.
             let toplevel = self.windows.get(id).and_then(|w| w.toplevel());
             let (Some(toplevel), Some(_)) = (toplevel, &self.wm.manager) else {
                 return false;
@@ -342,17 +305,16 @@ impl Wayluck {
         true
     }
 
-    /// A window is gone: the window manager hears so, and should destroy it.
     pub fn wm_window_closed(&mut self, id: WindowId) {
         if let Some(resource) = self.wm.windows.remove(&id) {
-            resource.closed();
+            resource.destroyed();
         }
     }
 }
 
 impl Dispatch<WayluckWmWindowV1, WindowId> for Wayluck {
     fn request(
-        state: &mut Self,
+        _state: &mut Self,
         _client: &Client,
         _resource: &WayluckWmWindowV1,
         request: wayluck_wm_window_v1::Request,
@@ -360,31 +322,101 @@ impl Dispatch<WayluckWmWindowV1, WindowId> for Wayluck {
         _dh: &DisplayHandle,
         _data_init: &mut DataInit<'_, Self>,
     ) {
-        match request {
-            // Asking the client: it may close, or not.
-            wayluck_wm_window_v1::Request::Close => state.close_window(*id),
-            // The manager's error, if the curve isn't one.
-            wayluck_wm_window_v1::Request::SetCurve { duration, curve } => {
-                let Some(manager) = state.wm.manager.clone() else {
+        use wayluck_wm_window_v1::Request;
+        let id = *id;
+        let (transaction, change) = match request {
+            Request::Destroy => return,
+            Request::Place {
+                transaction,
+                scene,
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let rect = Rectangle::new((x, y).into(), (width, height).into());
+                (transaction, Change::Place(scene_of(&scene), id, rect))
+            }
+            Request::Hide { transaction } => (transaction, Change::Hide(id)),
+            Request::Close { transaction } => (transaction, Change::Close(id)),
+            Request::Border {
+                transaction,
+                width,
+                top,
+                right,
+                bottom,
+                left,
+                radius,
+            } => {
+                let colors = [top, right, bottom, left];
+                (transaction, Change::Border(id, width, colors, radius))
+            }
+            Request::Shadow {
+                transaction,
+                blur,
+                spread,
+                x,
+                y,
+                color,
+            } => (
+                transaction,
+                Change::Shadow(id, spec(blur, spread, x, y, color)),
+            ),
+            Request::Blur { transaction, blur } => (transaction, Change::Blur(id, mode_of(blur))),
+            Request::Tiled { transaction, edges } => {
+                let edges = match edges {
+                    WEnum::Value(e) => e.bits(),
+                    WEnum::Unknown(bits) => bits,
+                };
+                (transaction, Change::Tiled(id, edges))
+            }
+            Request::Fullscreen {
+                transaction,
+                fullscreen,
+            } => (transaction, Change::Fullscreen(id, fullscreen != 0)),
+            Request::Workspace {
+                transaction,
+                workspace,
+            } => {
+                let workspace = workspace.as_ref().map(workspace_of);
+                (transaction, Change::WindowWorkspace(id, workspace))
+            }
+            Request::Curve {
+                transaction,
+                duration,
+                curve,
+            } => {
+                let Some(setting) = curve_setting(&transaction, duration, &curve) else {
                     return;
                 };
-                if let Some(setting) = super::curve_setting(&manager, duration, &curve) {
-                    state.windows.set_curve(Some(*id), Some(setting));
-                }
+                (transaction, Change::Animation(Some(id), Some(setting)))
             }
-            wayluck_wm_window_v1::Request::SetSpring { stiffness, damping } => {
-                let Some(manager) = state.wm.manager.clone() else {
+            Request::Spring {
+                transaction,
+                stiffness,
+                damping,
+            } => {
+                let Some(setting) = spring(&transaction, stiffness, damping) else {
                     return;
                 };
-                if let Some(setting) = super::spring(&manager, stiffness, damping) {
-                    state.windows.set_curve(Some(*id), Some(setting));
-                }
+                (transaction, Change::Animation(Some(id), Some(setting)))
             }
-            wayluck_wm_window_v1::Request::UnsetAnimation => {
-                state.windows.set_curve(Some(*id), None);
+            Request::DefaultAnimation { transaction } => {
+                (transaction, Change::Animation(Some(id), None))
             }
-            wayluck_wm_window_v1::Request::Destroy => {}
-        }
+            Request::Instant { transaction } => (transaction, Change::Instant(Some(id))),
+            Request::StartFrom {
+                transaction,
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let from = Rectangle::new((x, y).into(), (width, height).into());
+                (transaction, Change::StartFrom(id, from))
+            }
+        };
+        add(&transaction, id, change);
     }
 
     fn destroyed(

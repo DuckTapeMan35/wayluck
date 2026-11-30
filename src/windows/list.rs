@@ -15,10 +15,7 @@ use smithay::reexports::{
     wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource},
 };
 
-use crate::{
-    Wayluck,
-    windows::{self, WindowId},
-};
+use crate::{Wayluck, entities::WindowId, windows};
 
 #[derive(Default)]
 pub struct ToplevelList {

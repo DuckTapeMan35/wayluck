@@ -1,85 +1,69 @@
-//! Changes the window manager asked for, together: what clients are told
-//! at once (sizes, states), and what's shown, once they've redrawn for it.
-
 use super::{
-    WindowId,
+    Setting,
     animation::{Animation, Motion},
     atomic::{PATIENCE, Redraw},
 };
 use crate::{
     Wayluck,
+    entities::{Entity, LayerId, SceneId, WindowId, WorkspaceId, workspaces::WorkspaceChange},
     layers::look::LookChange,
     render::{
         Border,
-        blur::Mode,
+        blur::{Mode, Strength},
         rounded::Outline,
         shadow::{Shadow, Spec},
     },
-    wm::{
-        protocol::wayluck_wm_transaction_v1::WayluckWmTransactionV1,
-        scenes::SceneId,
-        workspaces::{WorkspaceChange, WorkspaceId},
+    wm::protocol::{
+        wayluck_wm_scene_v1::WayluckWmSceneV1, wayluck_wm_transaction_v1::WayluckWmTransactionV1,
     },
 };
 use smithay::{
+    backend::input::InputTime,
     output::Output,
-    reexports::{
-        wayland_protocols::xdg::shell::server::xdg_toplevel,
-        wayland_server::{Resource, protocol::wl_surface::WlSurface},
-    },
-    utils::{Logical, Rectangle, Serial, Size},
+    reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
+    utils::{Logical, Point, Rectangle, Serial, Size},
     wayland::shell::xdg::ToplevelStateSet,
 };
-use std::{collections::HashMap, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
-/// One change to what's shown.
 pub enum Change {
-    /// Show a window at a rectangle, asking its client for that size.
     Place(SceneId, WindowId, Rectangle<i32, Logical>),
-    /// How a layer surface looks (by its surface).
-    Layer(WlSurface, LookChange),
-    /// What's said of a workspace.
+    Layer(LayerId, LookChange),
     Workspace(WorkspaceId, WorkspaceChange),
-    /// Which workspace a window is on (None: all).
     WindowWorkspace(WindowId, Option<WorkspaceId>),
-    /// Stop showing a window.
     Hide(WindowId),
-    /// What an output shows: a scene, or nothing.
     Show(Output, Option<SceneId>),
-    /// The size a scene is laid out for.
     SceneSize(SceneId, Size<i32, Logical>),
-    /// Give a window the keyboard (None: no window has it).
     Focus(Option<WindowId>),
-    /// Draw a border around a window: its width, its colours (0xAARRGGBB;
-    /// top, right, bottom, left) and its radius.
     Border(WindowId, u32, [u32; 4], u32),
-    /// Tell a window which of its edges are tiled (the protocol's edges bits).
     Tiled(WindowId, u32),
-    /// Tell a window whether it's fullscreen.
     Fullscreen(WindowId, bool),
-    /// A scene's outlines are those added after this (none, if none are).
     Outlines(SceneId),
-    /// Draw an outline on a scene.
     Outline(SceneId, Outline),
-    /// A window these changes place isn't animated (None: none is).
     Instant(Option<WindowId>),
-    /// Where a window placed in the same changes is drawn moving from (in
-    /// its scene), if it's animated.
     StartFrom(WindowId, Rectangle<i32, Logical>),
-    /// Draw a shadow below a window.
     Shadow(WindowId, Spec),
-    /// Where to blur behind a window.
     Blur(WindowId, Mode),
+    Close(WindowId),
+    Animation(Option<WindowId>, Option<Setting>),
+    BlurStrength(Strength),
+    Name(String),
+    Keymap([String; 4]),
+    Layout(u32),
+    GrabPointer(bool),
+    WarpPointer(Point<f64, Logical>),
+    PickerOffer(WayluckWmSceneV1, Output, String),
 }
 
 impl Wayluck {
-    /// Apply changes together: if any can't be, none are. Clients are told
-    /// at once (sizes, states); what's shown changes when the windows it
-    /// resizes have redrawn for it. tx hears applied then.
     pub fn apply(
         &mut self,
         changes: Vec<Change>,
-        tx: Option<WayluckWmTransactionV1>,
+        changed: HashSet<Entity>,
+        tx: WayluckWmTransactionV1,
     ) -> Result<(), &'static str> {
         // Check everything first, so nothing is half done.
         for change in &changes {
@@ -114,6 +98,8 @@ impl Wayluck {
                 | Change::Fullscreen(id, _)
                 | Change::StartFrom(id, _)
                 | Change::Instant(Some(id))
+                | Change::Close(id)
+                | Change::Animation(Some(id), _)
                 | Change::Tiled(id, _) => *id,
                 Change::Focus(None)
                 | Change::Show(..)
@@ -122,7 +108,20 @@ impl Wayluck {
                 | Change::Workspace(..)
                 | Change::Instant(None)
                 | Change::Outline(..)
+                | Change::Animation(None, _)
+                | Change::BlurStrength(_)
+                | Change::Name(_)
+                | Change::Layout(_)
+                | Change::GrabPointer(_)
+                | Change::WarpPointer(_)
+                | Change::PickerOffer(..)
                 | Change::Outlines(_) => continue,
+                Change::Keymap(names) => {
+                    if !self.keymap_exists(names) {
+                        return Err("XKB can't make the keymap");
+                    }
+                    continue;
+                }
             };
             if self.windows.get(id).is_none() {
                 return Err("a window in it is gone");
@@ -140,10 +139,9 @@ impl Wayluck {
                 return Err("a window starting from somewhere isn't placed");
             }
         }
-        // One at a time: cutting the last one short would show windows that
-        // haven't redrawn for it.
-        if self.pending.is_some() {
-            return Err("committed before the last one was answered");
+
+        if self.in_flight(&changed) {
+            return Err("it changes what an unanswered transaction changes");
         }
 
         // Placed instantly: shown where it goes at once.
@@ -229,31 +227,33 @@ impl Wayluck {
                 | Change::Show(..)
                 | Change::Instant(_)
                 | Change::StartFrom(..)
+                | Change::Close(_)
+                | Change::Animation(..)
+                | Change::BlurStrength(_)
+                | Change::Name(_)
+                | Change::Keymap(_)
+                | Change::Layout(_)
+                | Change::GrabPointer(_)
+                | Change::WarpPointer(_)
+                | Change::PickerOffer(..)
                 | Change::SceneSize(..) => {}
             }
         }
         let serials = self.send_configures();
 
-        // What's shown: now, or when the resized windows have redrawn.
         let waiting: HashMap<_, _> = (resized.into_iter())
             .filter_map(|id| serials.get(&id).map(|s| (id, Redraw::Acked(*s))))
             .chain((x_resized.into_iter()).map(|(id, size)| (id, Redraw::Synced(size))))
             .collect();
         if waiting.is_empty() {
             self.show(changes);
-            if let Some(tx) = tx {
-                tx.applied();
-            }
+            tx.applied();
         } else {
-            self.wait_for(waiting, changes, tx);
+            self.wait_for(waiting, changes, tx, changed);
         }
         Ok(())
     }
 
-    /// What changed for each client (size, states), in one configure. A
-    /// window that hasn't committed yet gets it as its first configure,
-    /// when it does (handle_commit); one that has, and was waiting for the
-    /// window manager, gets its first one now. The serials sent, by window.
     fn send_configures(&mut self) -> HashMap<WindowId, Serial> {
         let mut sent = HashMap::new();
         for (id, window) in &self.windows.by_id {
@@ -276,12 +276,7 @@ impl Wayluck {
         sent
     }
 
-    /// The part of a transaction that's seen: which scene windows are in,
-    /// what outputs show, focus and borders. A window closed meanwhile is
-    /// skipped.
     pub fn show(&mut self, changes: Vec<Change>) {
-        // Where things are first: focus and borders then apply to windows
-        // where they are now.
         let now = Instant::now();
         let instant = |id: WindowId| {
             let instant =
@@ -335,13 +330,16 @@ impl Wayluck {
                     self.windows.placed.remove(&id);
                     self.windows.animations.remove(&id);
                 }
-                Change::Show(ref output, scene) => self.scenes.show(output, scene),
+                Change::Show(ref output, scene) => {
+                    self.scenes.show(output, scene);
+                }
                 Change::SceneSize(scene, size) => self.scenes.set_size(scene, size),
                 _ => {}
             }
         }
         self.sync_space();
         let mut workspaces_changed = false;
+        let mut offered = false;
         for change in changes {
             match change {
                 Change::Outlines(scene) => self.scenes.clear_outlines(scene),
@@ -375,9 +373,9 @@ impl Wayluck {
                             .or_insert_with(|| Shadow::new(spec));
                     }
                 }
-                Change::Layer(surface, change) => {
-                    if surface.is_alive() {
-                        self.layer_looks.entry(surface).or_default().change(change);
+                Change::Layer(id, change) => {
+                    if self.entities.exists(id.into()) {
+                        self.layers.looks.entry(id).or_default().change(change);
                     }
                 }
                 Change::Workspace(id, change) => {
@@ -402,6 +400,26 @@ impl Wayluck {
                         self.windows.fullscreen.insert(id);
                     }
                 }
+                Change::Close(id) => self.close_window(id),
+                Change::Animation(id, setting) => self.windows.set_curve(id, setting),
+                Change::BlurStrength(strength) => self.windows.blur = strength,
+                Change::Name(name) => {
+                    self.wm.name = Some(name);
+                    self.x_name_changed();
+                }
+                Change::Keymap([model, layout, variant, options]) => {
+                    self.set_keymap(&model, &layout, &variant, &options);
+                }
+                Change::Layout(index) => self.set_layout(index),
+                Change::GrabPointer(grabbed) => self.wm.pointer_grabbed = grabbed,
+                Change::WarpPointer(at) => self.move_pointer(at, InputTime::now()),
+                Change::PickerOffer(scene, output, name) => {
+                    if !offered {
+                        offered = true;
+                        self.clear_offers();
+                    }
+                    self.offer_workspace(scene, output, name);
+                }
                 Change::Place(..)
                 | Change::Hide(_)
                 | Change::Show(..)
@@ -414,11 +432,12 @@ impl Wayluck {
         if workspaces_changed {
             self.workspaces_changed();
         }
+        if offered {
+            self.offers_done();
+        }
         self.taskbars_changed();
     }
 
-    /// Where window id is drawn in scene at now (on its way, or where it
-    /// was placed); None if it isn't in that scene.
     fn drawn_in(
         &self,
         id: WindowId,

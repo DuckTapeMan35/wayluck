@@ -1,18 +1,7 @@
-//! What X programs are told of their window manager, as EWMH has it: its
-//! name, the room left for windows, how far borders reach past windows.
-//! wayluck tells what it knows itself, and what the window manager tells
-//! it, in X's terms. It's written on Xwayland's root window (and
-//! windows) by a connection of wayluck's own, on a thread of its own:
-//! Xwayland may be waiting on wayluck.
-//!
-//! What X programs ask of it the same way (a pager switching desktops) is
-//! heard on that connection, on another thread, and passed on to the
-//! window manager.
-
 use super::door::Way;
 use crate::{
     Wayluck,
-    windows::{WindowId, Windows},
+    entities::{WindowId, windows::Windows},
 };
 use smithay::{
     output::Output,

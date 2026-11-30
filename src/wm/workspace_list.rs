@@ -1,11 +1,7 @@
-//! ext-workspace-v1: the window manager's workspaces, for Wayland bars and
-//! pagers, as X's see them as desktops. Workspaces on an output are in a
-//! group for it; those on none in particular, in one group for all
-//! monitors. A bar asking to show one asks the window manager, which
-//! decides; nothing else is offered (creating, removing, moving them).
-
-use super::workspaces::{State, WorkspaceId};
-use crate::Wayluck;
+use crate::{
+    Wayluck,
+    entities::{WorkspaceId, workspaces::State},
+};
 use smithay::{
     output::Output,
     reexports::{
