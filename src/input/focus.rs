@@ -23,7 +23,6 @@ pub enum KeyboardFocus {
 }
 
 impl KeyboardFocus {
-    /// An X window can have the keyboard once Xwayland gave it a surface.
     pub fn x11(window: &X11Surface) -> Option<Self> {
         Some(KeyboardFocus::X11(
             Box::new(window.clone()),
@@ -31,7 +30,6 @@ impl KeyboardFocus {
         ))
     }
 
-    /// The surface keys go to.
     pub fn surface(&self) -> &WlSurface {
         match self {
             KeyboardFocus::Surface(surface) | KeyboardFocus::X11(_, surface) => surface,
@@ -45,14 +43,12 @@ impl From<WlSurface> for KeyboardFocus {
     }
 }
 
-/// A menu that grabs the keyboard.
 impl From<PopupKind> for KeyboardFocus {
     fn from(popup: PopupKind) -> Self {
         KeyboardFocus::Surface(popup.wl_surface().clone())
     }
 }
 
-/// The pointer goes where the keyboard is grabbed to.
 impl From<KeyboardFocus> for WlSurface {
     fn from(focus: KeyboardFocus) -> Self {
         focus.surface().clone()
@@ -74,8 +70,6 @@ impl WaylandFocus for KeyboardFocus {
     }
 }
 
-// Each to whichever it is. For an X window, smithay's X11Surface does the X
-// side and passes the rest on to its surface.
 impl KeyboardTarget<Wayluck> for KeyboardFocus {
     fn enter(
         &self,
@@ -135,21 +129,16 @@ impl KeyboardTarget<Wayluck> for KeyboardFocus {
 }
 
 impl Wayluck {
-    /// Give id keyboard focus (None: no window has it). Where it stacks is
-    /// up to whoever places it.
     pub fn focus(&mut self, id: Option<WindowId>) {
         let window = id.and_then(|id| self.windows.get(id)).cloned();
-        // Activated (drawn as focused) for the focused one only.
-        for w in self.space.elements() {
+        for w in self.windows.by_id.values() {
             w.set_activated(Some(w) == window.as_ref());
-            if let Some(t) = w.toplevel() {
+            if let Some(t) = w.toplevel().filter(|t| t.is_initial_configure_sent()) {
                 t.send_pending_configure();
             }
         }
         self.windows.focused = window.and(id);
         self.taskbars_changed();
-        // Focus moved on purpose: a bar or launcher that took the keyboard
-        // when clicked lets go (one that asks for it exclusively doesn't).
         if self
             .layer_focus
             .as_ref()
@@ -160,7 +149,6 @@ impl Wayluck {
         self.give_keyboard();
     }
 
-    /// The keyboard to whoever should have it: a layer surface holding it, else the focused window.
     pub fn give_keyboard(&mut self) {
         let focus = match &self.layer_focus {
             Some(layer) => Some(KeyboardFocus::from(layer.wl_surface().clone())),
@@ -177,8 +165,6 @@ impl Wayluck {
         }
         let menus = self.x_has_keyboard();
         keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
-        // X's menus came or went with it: drawn or not,
-        // and the pointer over one that went is over what's below now.
         if self.x_has_keyboard() != menus {
             self.queue_redraw();
             self.repoint();
