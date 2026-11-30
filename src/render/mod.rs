@@ -10,7 +10,10 @@ use crate::{
     Wayluck,
     entities::{LayerId, WindowId, scenes::Scene},
     layers::{Side, look::Look},
-    surfaces::background_effect::{blur_region, surface_blur_region},
+    surfaces::{
+        background_effect::{blur_region, surface_blur_region},
+        scale::tell_scale,
+    },
 };
 use resized::Resized;
 use rounded::{ClipIds, ClippedSurface};
@@ -471,8 +474,6 @@ fn layer_elements<R>(
     }
 }
 
-/// After a frame is on screen: tell the clients on output, so they draw
-/// their next one, and drop what's gone.
 pub fn frame_done(state: &mut Wayluck, output: &Output) {
     let now = state.start_time.elapsed();
     state.space.refresh();
@@ -480,6 +481,9 @@ pub fn frame_done(state: &mut Wayluck, output: &Output) {
     for window in state.space.elements() {
         if !state.space.outputs_for_element(window).contains(output) {
             continue;
+        }
+        if window.toplevel().is_some() {
+            window.with_surfaces(|surface, states| tell_scale(surface, states, output));
         }
         window.send_frame(output, now, Some(Duration::ZERO), |_, _| {
             Some(output.clone())
@@ -498,6 +502,7 @@ pub fn frame_done(state: &mut Wayluck, output: &Output) {
     }
     let map = layer_map_for_output(output);
     for layer in map.layers() {
+        layer.with_surfaces(|surface, states| tell_scale(surface, states, output));
         layer.send_frame(output, now, Some(Duration::ZERO), |_, _| {
             Some(output.clone())
         });

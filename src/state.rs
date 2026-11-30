@@ -1,5 +1,3 @@
-//! Everything wayluck keeps, and the socket clients connect to.
-
 use crate::{
     capture::image_capture::ImageCapture,
     capture::picker::Picking,
@@ -34,6 +32,7 @@ use smithay::{
         compositor::{CompositorClientState, CompositorState},
         dmabuf::DmabufState,
         drm_syncobj::DrmSyncobjState,
+        fractional_scale::FractionalScaleManagerState,
         output::OutputManagerState,
         selection::{
             data_device::DataDeviceState, ext_data_control,
@@ -45,6 +44,7 @@ use smithay::{
         },
         shm::ShmState,
         socket::ListeningSocketSource,
+        viewporter::ViewporterState,
         xdg_activation::XdgActivationState,
         xwayland_shell::XWaylandShellState,
     },
@@ -52,16 +52,12 @@ use smithay::{
 };
 use std::{collections::HashMap, ffi::OsString, sync::Arc};
 
-/// Switch to the TTY numbered so.
 pub type ChangeVt = Box<dyn Fn(i32)>;
 
-/// Whether the renderer can use a client's dmabuf (importing it).
 pub type ImportDmabuf = Box<dyn Fn(&Dmabuf) -> bool>;
 
-/// Shows a monitor at another of its modes: whether it could.
 pub type SetMode = Box<dyn Fn(&Output, smithay::output::Mode) -> bool>;
 
-/// Stops showing anything on a monitor (disabled).
 pub type BlankMonitor = Box<dyn Fn(&Output)>;
 
 pub struct Wayluck {
@@ -122,7 +118,6 @@ pub struct Wayluck {
     pub ext_data_control_state: ext_data_control::DataControlState,
     pub xdg_decoration_state: XdgDecorationState,
     pub layer_shell_state: WlrLayerShellState,
-    /// X clients: which X window is which surface.
     pub xwayland_shell_state: XWaylandShellState,
     pub activation_state: XdgActivationState,
     pub xwm: Option<X11Wm>,
@@ -179,6 +174,8 @@ impl Wayluck {
         // Bars, wallpapers, notifications.
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
         let xwayland_shell_state = XWaylandShellState::new::<Self>(&dh);
+        ViewporterState::new::<Self>(&dh);
+        FractionalScaleManagerState::new::<Self>(&dh);
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&dh, "seat0");
         let wm = WmState::new(&dh);

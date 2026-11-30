@@ -312,3 +312,24 @@ fn disabling_every_monitor_fails_and_changes_nothing() {
     );
     assert!(tool.heads().iter().all(|h| h.enabled));
 }
+
+#[test]
+fn a_window_draws_at_its_monitors_scale() {
+    let session = Session::start();
+    let tool = OutputManager::open(&session);
+    let scaled = |scale| Wanted {
+        scale: Some(scale),
+        ..Default::default()
+    };
+    assert_eq!(tool.apply(&[("HEADLESS-1", scaled(1.5))]), "succeeded");
+    let window = Window::open(&session, 0xff00ff00);
+    wait_for(
+        || (window.seen().scale == Some(180)).then_some(()),
+        "the window to be asked for 1.5",
+    );
+    assert_eq!(tool.apply(&[("HEADLESS-1", scaled(1.25))]), "succeeded");
+    wait_for(
+        || (window.seen().scale == Some(150)).then_some(()),
+        "the window to be asked for 1.25",
+    );
+}

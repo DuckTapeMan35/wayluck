@@ -1,8 +1,6 @@
-//! wl_compositor: every client surface's commits, before whatever role it
-//! has (window, bar, popup) gets them.
-
 pub mod background_effect;
 mod buffers;
+pub mod scale;
 mod syncobj;
 
 use crate::{
@@ -17,8 +15,6 @@ use smithay::{
     xwayland::XWaylandClientData,
 };
 
-/// A client's surfaces' state: every client is wayluck's (ClientState), but
-/// Xwayland, which smithay connects with its own data.
 pub fn compositor_state_of(client: &Client) -> Option<&CompositorClientState> {
     if let Some(data) = client.get_data::<ClientState>() {
         return Some(&data.compositor_state);

@@ -1,7 +1,3 @@
-//! A Wayland client for tests: one window, filled with a colour, that
-//! records what it's told (focus, keys), and copies and pastes. It runs on
-//! a thread of its own.
-
 use super::{Session, wait_for};
 use std::{
     cell::OnceCell,
@@ -43,6 +39,10 @@ use wayland_protocols::ext::background_effect::v1::client::{
     ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1,
     ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
 };
+use wayland_protocols::wp::fractional_scale::v1::client::{
+    wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+    wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+};
 use wayland_protocols::xdg::{
     activation::v1::client::{
         xdg_activation_token_v1::{self, XdgActivationTokenV1},
@@ -55,21 +55,15 @@ use wayland_protocols::xdg::{
     },
 };
 
-/// What the window has been told so far.
 #[derive(Default, Clone)]
 pub struct Seen {
-    /// It's been configured and drawn.
     pub mapped: bool,
-    /// It has the keyboard now.
     pub focused: bool,
-    /// The pointer is over it now.
     pub pointed: bool,
-    /// Keys pressed while it had the keyboard (evdev codes).
     pub keys: Vec<u32>,
-    /// Pointer buttons pressed (true) and released (false) over it.
     pub buttons: Vec<(u32, bool)>,
-    /// How many times it’s been asked to close.
     pub close_requests: usize,
+    pub scale: Option<u32>,
 }
 
 pub struct Window {
@@ -89,22 +83,13 @@ pub struct Window {
     activation: Option<XdgActivationV1>,
 }
 
-/// A token being made: wayluck's answer, once it's come.
 type Token = Arc<Mutex<Option<String>>>;
 
-/// The window's side of the clipboard.
 #[derive(Default)]
 struct Clip {
-    /// The serial of its last keyboard enter: setting the clipboard takes
-    /// one (it's the keyboard focus's to set).
     serial: u32,
-    /// What it copied, handed to whoever pastes it.
     copied: Option<String>,
-    /// Offers made to it, and their mime types, until they're the
-    /// clipboard (or not).
     offers: Vec<(WlDataOffer, Vec<String>)>,
-    /// What's on the clipboard, as offered to it (while it has the
-    /// keyboard).
     selection: Option<(WlDataOffer, Vec<String>)>,
 }
 
@@ -147,6 +132,8 @@ impl Window {
         let effects = globals.bind(&qh, 1..=1, ()).ok();
         let activation = globals.bind(&qh, 1..=1, ()).ok();
         let surface = compositor.create_surface(&qh, ());
+        let scales: WpFractionalScaleManagerV1 = globals.bind(&qh, 1..=1, ()).unwrap();
+        scales.get_fractional_scale(&surface, &qh, ());
         let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
         let toplevel = xdg.get_toplevel(&qh, ());
         toplevel.set_title(title.into());
@@ -565,6 +552,7 @@ ignore!(
     ExtBackgroundEffectManagerV1,
     ExtBackgroundEffectSurfaceV1,
     XdgActivationV1,
+    WpFractionalScaleManagerV1,
 );
 
 impl Dispatch<WlRegistry, GlobalListContents> for Client {
@@ -670,6 +658,21 @@ impl Dispatch<XdgActivationTokenV1, Token> for Client {
     ) {
         if let xdg_activation_token_v1::Event::Done { token } = event {
             *made.lock().unwrap() = Some(token);
+        }
+    }
+}
+
+impl Dispatch<WpFractionalScaleV1, ()> for Client {
+    fn event(
+        client: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            client.seen.lock().unwrap().scale = Some(scale);
         }
     }
 }
