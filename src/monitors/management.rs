@@ -20,7 +20,19 @@ use std::sync::Mutex;
 
 const VERSION: u32 = 4;
 
-/// A monitor, as clients are told of it.
+#[derive(Default)]
+struct Plan {
+    enabled: Vec<(Output, Change)>,
+    disabled: Vec<Output>,
+}
+
+struct Change {
+    mode: Mode,
+    position: Point<i32, Logical>,
+    transform: Transform,
+    scale: f64,
+}
+
 #[derive(Clone, PartialEq)]
 struct Shown {
     modes: Vec<Mode>,
@@ -46,8 +58,6 @@ impl Shown {
     }
 }
 
-/// A monitor as one client has it: its head, its modes', and what it was
-/// last told.
 struct Head {
     output: Output,
     head: ZwlrOutputHeadV1,
@@ -55,14 +65,11 @@ struct Head {
     told: Option<Shown>,
 }
 
-/// A client's manager, and the monitors it has.
 struct Manager {
     manager: ZwlrOutputManagerV1,
     heads: Vec<Head>,
 }
 
-/// Every client's manager; the monitors as they were last told, and the
-/// serial they were told with.
 #[derive(Default)]
 pub struct OutputManagement {
     managers: Vec<Manager>,
@@ -70,7 +77,6 @@ pub struct OutputManagement {
     serial: u32,
 }
 
-/// What a configuration wants of a monitor it enables (None: as it is).
 #[derive(Default)]
 struct Wanted {
     mode: Option<Mode>,
@@ -82,21 +88,17 @@ struct Wanted {
     adaptive_sync: Option<bool>,
 }
 
-/// A configuration head's data: the monitor it's for, and what's wanted.
 pub struct HeadWanted {
     output: Output,
     wanted: Mutex<Wanted>,
 }
 
-/// A configuration: for which serial, each monitor it configured (None:
-/// disabled), and whether it was tested or applied already.
 pub struct Configuration {
     serial: u32,
     heads: Mutex<Vec<(Output, Option<ZwlrOutputConfigurationHeadV1>)>>,
     used: Mutex<bool>,
 }
 
-/// How a configuration turned out.
 enum Outcome {
     Succeeded,
     Failed,
@@ -108,9 +110,6 @@ impl Wayluck {
         dh.create_global::<Wayluck, ZwlrOutputManagerV1, ()>(VERSION, ());
     }
 
-    /// Something about the monitors may have changed (one came or went,
-    /// moved, or shows another mode): if it did, each client hears what,
-    /// with a new serial.
     pub fn output_heads_changed(&mut self) {
         let outputs = &self.outputs;
         let shown: Vec<_> = (outputs.monitor_ids())
@@ -131,37 +130,53 @@ impl Wayluck {
         }
     }
 
-    /// The configuration's heads, as wanted: tested, or (apply) applied.
     fn configure(&mut self, configuration: &Configuration, apply: bool) -> Outcome {
         if configuration.serial != self.output_management.serial {
             return Outcome::Cancelled;
         }
-        let heads = configuration.heads.lock().unwrap();
-        let mut changes = Vec::new();
-        let mut disabled = Vec::new();
-        for (output, head) in heads.iter() {
-            let Some(head) = head else {
-                disabled.push(output.clone());
-                continue;
-            };
-            let Some(data) = head.data::<HeadWanted>() else {
-                return Outcome::Failed;
-            };
-            let wanted = data.wanted.lock().unwrap();
-            match change(output, &wanted, self.set_mode.is_some()) {
-                Some(change) => changes.push((output.clone(), change)),
-                None => return Outcome::Failed,
-            }
-        }
-        drop(heads);
-        if changes.is_empty() {
+        let Some(plan) = self.plan(configuration) else {
+            return Outcome::Failed;
+        };
+        // One at least stays: with none, nothing would be anywhere.
+        if plan.enabled.is_empty() {
             return Outcome::Failed;
         }
         if !apply {
             return Outcome::Succeeded;
         }
+        if !self.show_modes(&plan.enabled) {
+            return Outcome::Failed;
+        }
+        for output in &plan.disabled {
+            if let Some(id) = OutputId::of(output) {
+                self.enable_monitor(id, false);
+            }
+        }
+        for (output, change) in plan.enabled {
+            self.change(&output, change);
+        }
+        self.monitors_rearranged();
+        Outcome::Succeeded
+    }
+
+    fn plan(&self, configuration: &Configuration) -> Option<Plan> {
+        let heads = configuration.heads.lock().unwrap();
+        let mut plan = Plan::default();
+        for (output, head) in heads.iter() {
+            let Some(head) = head else {
+                plan.disabled.push(output.clone());
+                continue;
+            };
+            let wanted = head.data::<HeadWanted>()?.wanted.lock().unwrap();
+            let change = change(output, &wanted, self.set_mode.is_some())?;
+            plan.enabled.push((output.clone(), change));
+        }
+        Some(plan)
+    }
+
+    fn show_modes(&self, changes: &[(Output, Change)]) -> bool {
         let mut changed: Vec<(Output, Mode)> = Vec::new();
-        for (output, change) in &changes {
+        for (output, change) in changes {
             let Some(old) = output.current_mode() else {
                 continue;
             };
@@ -173,60 +188,70 @@ impl Wayluck {
                 for (output, old) in changed {
                     self.show_mode(&output, old);
                 }
-                return Outcome::Failed;
+                return false;
             }
             changed.push((output.clone(), old));
         }
-        for output in &disabled {
-            if let Some(id) = OutputId::of(output) {
-                self.enable_monitor(id, false);
-            }
-        }
-        for (output, change) in changes {
-            let scale = match change.scale.fract() == 0.0 {
-                true => Scale::Integer(change.scale as i32),
-                false => Scale::Fractional(change.scale),
-            };
-            let mode = Some(change.mode);
-            output.change_current_state(mode, Some(change.transform), Some(scale), None);
-            let id = OutputId::of(&output);
-            if let Some(id) = id {
-                self.outputs.placed.insert(id, change.position);
-            }
-            tracing::info!(
-                "{}: {}x{} at {} mHz, at {:?}, {:?}, scale {}",
-                output.name(),
-                change.mode.size.w,
-                change.mode.size.h,
-                change.mode.refresh,
-                change.position,
-                change.transform,
-                change.scale
-            );
-            if let Some(id) = id {
-                self.enable_monitor(id, true);
-            }
-        }
-        self.monitors_rearranged();
-        Outcome::Succeeded
+        true
     }
 
-    /// The backend shows output at mode.
+    fn change(&mut self, output: &Output, change: Change) {
+        let scale = match change.scale.fract() == 0.0 {
+            true => Scale::Integer(change.scale as i32),
+            false => Scale::Fractional(change.scale),
+        };
+        let mode = Some(change.mode);
+        output.change_current_state(mode, Some(change.transform), Some(scale), None);
+        tracing::info!(
+            "{}: {}x{} at {} mHz, at {:?}, {:?}, scale {}",
+            output.name(),
+            change.mode.size.w,
+            change.mode.size.h,
+            change.mode.refresh,
+            change.position,
+            change.transform,
+            change.scale
+        );
+        if let Some(id) = OutputId::of(output) {
+            self.outputs.placed.insert(id, change.position);
+            self.enable_monitor(id, true);
+        }
+    }
+
+    fn test_or_apply(
+        &mut self,
+        resource: &ZwlrOutputConfigurationV1,
+        configuration: &Configuration,
+        apply: bool,
+    ) {
+        *configuration.used.lock().unwrap() = true;
+        // Made before the monitors changed: the client may not have them all.
+        if configuration.serial != self.output_management.serial {
+            return resource.cancelled();
+        }
+        let heads = configuration.heads.lock().unwrap();
+        let unconfigured = (self.output_management.managers.iter())
+            .flat_map(|m| &m.heads)
+            .filter(|h| h.head.client() == resource.client())
+            .find(|h| !heads.iter().any(|(o, _)| *o == h.output));
+        if let Some(head) = unconfigured {
+            let error = zwlr_output_configuration_v1::Error::UnconfiguredHead;
+            let name = head.output.name();
+            return resource.post_error(error, format!("{name} wasn't configured"));
+        }
+        drop(heads);
+        match self.configure(configuration, apply) {
+            Outcome::Succeeded => resource.succeeded(),
+            Outcome::Failed => resource.failed(),
+            Outcome::Cancelled => resource.cancelled(),
+        }
+    }
+
     fn show_mode(&self, output: &Output, mode: Mode) -> bool {
         self.set_mode.as_ref().is_some_and(|set| set(output, mode))
     }
 }
 
-/// What a monitor becomes.
-struct Change {
-    mode: Mode,
-    position: Point<i32, Logical>,
-    transform: Transform,
-    scale: f64,
-}
-
-/// What output becomes, if it can be what's wanted (other modes: if
-/// modes can be set).
 fn change(output: &Output, wanted: &Wanted, modes_set: bool) -> Option<Change> {
     let current = output.current_mode()?;
     let mode = match (wanted.mode, wanted.custom) {
@@ -256,8 +281,6 @@ fn change(output: &Output, wanted: &Wanted, modes_set: bool) -> Option<Change> {
 }
 
 impl Manager {
-    /// The monitors as they are now: a head for each new one, what changed
-    /// for each it has, finished for each gone; then done, with serial.
     fn tell(&mut self, dh: &DisplayHandle, shown: &[(Output, Shown)], serial: u32) {
         self.heads.retain(|head| {
             let stays = shown.iter().any(|(o, _)| *o == head.output);
@@ -325,43 +348,13 @@ impl Head {
             self.head.enabled(now.enabled.into());
         }
         // Enabled again, it's told everything again.
-        let told = self.told.as_ref().filter(|t| t.enabled);
-        if told == Some(now) {
-            return;
-        }
-        self.modes.retain(|(mode, resource)| {
-            let stays = now.modes.contains(mode);
-            if !stays {
-                resource.finished();
-            }
-            stays
-        });
-        for &mode in &now.modes {
-            if self.modes.iter().any(|(m, _)| *m == mode) {
-                continue;
-            }
-            let Some(client) = self.head.client() else {
-                return;
-            };
-            let Ok(resource) = client.create_resource::<ZwlrOutputModeV1, _, Wayluck>(
-                dh,
-                self.head.version(),
-                (self.output.clone(), mode),
-            ) else {
-                continue;
-            };
-            self.head.mode(&resource);
-            resource.size(mode.size.w, mode.size.h);
-            resource.refresh(mode.refresh);
-            if now.preferred == Some(mode) {
-                resource.preferred();
-            }
-            self.modes.push((mode, resource));
-        }
+        let told = self.told.clone().filter(|t| t.enabled);
+        self.tell_modes(dh, now);
         if !now.enabled {
             self.told = Some(now.clone());
             return;
         }
+        let told = told.as_ref();
         if told.map(|t| t.mode) != Some(now.mode) {
             let current = self.modes.iter().find(|(m, _)| Some(*m) == now.mode);
             if let Some((_, resource)) = current {
@@ -378,6 +371,38 @@ impl Head {
             self.head.scale(now.scale);
         }
         self.told = Some(now.clone());
+    }
+
+    fn tell_modes(&mut self, dh: &DisplayHandle, now: &Shown) {
+        self.modes.retain(|(mode, resource)| {
+            let stays = now.modes.contains(mode);
+            if !stays {
+                resource.finished();
+            }
+            stays
+        });
+        let Some(client) = self.head.client() else {
+            return;
+        };
+        for &mode in &now.modes {
+            if self.modes.iter().any(|(m, _)| *m == mode) {
+                continue;
+            }
+            let data = (self.output.clone(), mode);
+            let version = self.head.version();
+            let Ok(resource) =
+                client.create_resource::<ZwlrOutputModeV1, _, Wayluck>(dh, version, data)
+            else {
+                continue;
+            };
+            self.head.mode(&resource);
+            resource.size(mode.size.w, mode.size.h);
+            resource.refresh(mode.refresh);
+            if now.preferred == Some(mode) {
+                resource.preferred();
+            }
+            self.modes.push((mode, resource));
+        }
     }
 }
 
@@ -486,56 +511,40 @@ impl Dispatch<ZwlrOutputConfigurationV1, Configuration> for Wayluck {
         data_init: &mut DataInit<'_, Self>,
     ) {
         use zwlr_output_configuration_v1::{Error, Request};
-        if matches!(request, Request::Destroy) {
-            return;
-        }
-        if *configuration.used.lock().unwrap() {
-            let used = Error::AlreadyUsed;
-            return resource.post_error(used, "the configuration was tested or applied already");
-        }
-        let (head, enabled) = match request {
+        match request {
+            Request::Destroy => {}
+            _ if *configuration.used.lock().unwrap() => {
+                let used = Error::AlreadyUsed;
+                resource.post_error(used, "the configuration was tested or applied already");
+            }
             Request::EnableHead { id, head } => {
                 let output = head.data::<Output>().unwrap().clone();
                 let wanted = HeadWanted {
                     output,
                     wanted: Mutex::new(Wanted::default()),
                 };
-                (head, Some(data_init.init(id, wanted)))
+                let enabled = data_init.init(id, wanted);
+                configuration.add(resource, &head, Some(enabled));
             }
-            Request::DisableHead { head } => (head, None),
-            Request::Apply | Request::Test => {
-                *configuration.used.lock().unwrap() = true;
-                // Made before the monitors changed: the client may not have
-                // them all.
-                if configuration.serial != state.output_management.serial {
-                    return resource.cancelled();
-                }
-                let heads = configuration.heads.lock().unwrap();
-                // Every monitor the client has must be configured.
-                let unconfigured = (state.output_management.managers.iter())
-                    .flat_map(|m| &m.heads)
-                    .filter(|h| h.head.client() == resource.client())
-                    .find(|h| !heads.iter().any(|(o, _)| *o == h.output));
-                if let Some(head) = unconfigured {
-                    let error = Error::UnconfiguredHead;
-                    let name = head.output.name();
-                    return resource.post_error(error, format!("{name} wasn't configured"));
-                }
-                drop(heads);
-                let apply = matches!(request, Request::Apply);
-                match state.configure(configuration, apply) {
-                    Outcome::Succeeded => resource.succeeded(),
-                    Outcome::Failed => resource.failed(),
-                    Outcome::Cancelled => resource.cancelled(),
-                }
-                return;
-            }
-            _ => return,
-        };
+            Request::DisableHead { head } => configuration.add(resource, &head, None),
+            Request::Apply => state.test_or_apply(resource, configuration, true),
+            Request::Test => state.test_or_apply(resource, configuration, false),
+            _ => {}
+        }
+    }
+}
+
+impl Configuration {
+    fn add(
+        &self,
+        resource: &ZwlrOutputConfigurationV1,
+        head: &ZwlrOutputHeadV1,
+        enabled: Option<ZwlrOutputConfigurationHeadV1>,
+    ) {
         let output = head.data::<Output>().unwrap().clone();
-        let mut heads = configuration.heads.lock().unwrap();
+        let mut heads = self.heads.lock().unwrap();
         if heads.iter().any(|(o, _)| *o == output) {
-            let error = Error::AlreadyConfiguredHead;
+            let error = zwlr_output_configuration_v1::Error::AlreadyConfiguredHead;
             return resource.post_error(error, format!("{} configured twice", output.name()));
         }
         heads.push((output, enabled));

@@ -13,13 +13,11 @@ use smithay::{
     },
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::calloop::{EventLoop, ping::make_ping},
-    utils::Transform,
+    utils::{Physical, Size, Transform},
     wayland::dmabuf::DmabufFeedbackBuilder,
 };
 use std::{cell::RefCell, rc::Rc};
 
-/// The refresh rate of the monitor the window is on, in mHz (60 Hz if
-/// winit can't tell).
 fn refresh_of(backend: &WinitGraphicsBackend<GlesRenderer>) -> i32 {
     backend
         .window()
@@ -34,14 +32,41 @@ pub fn init(
     state: &mut Wayluck,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (backend, winit) = winit::init::<GlesRenderer>()?;
-    // Shared with the ping below, which asks the window for a frame.
     let backend = Rc::new(RefCell::new(backend));
+    let output = spawn_output(state, &backend.borrow());
+    dmabuf(state, &backend);
 
-    // The window, as an output clients see (wl_output): its size is the
-    // window's, and it follows when the window is resized.
+    let (ping, asked) = make_ping()?;
+    let b = backend.clone();
+    event_loop.handle().insert_source(asked, move |_, _, _| {
+        b.borrow().window().request_redraw();
+    })?;
+    state.redraw = Some(ping);
+    state.queue_redraw();
+
+    let mut window = Window {
+        backend,
+        damage: OutputDamageTracker::from_output(&output),
+        changes: OutputDamageTracker::from_output(&output),
+        output,
+    };
+    event_loop
+        .handle()
+        .insert_source(winit, move |event, _, state| match event {
+            WinitEvent::Resized { size, .. } => window.resized(state, size),
+            WinitEvent::Redraw => window.redraw(state),
+            WinitEvent::CloseRequested => state.loop_signal.stop(),
+            WinitEvent::Input(event) => state.handle_input(event),
+            WinitEvent::Focus(false) => state.release_all_keys(),
+            _ => {}
+        })?;
+    Ok(())
+}
+
+fn spawn_output(state: &mut Wayluck, backend: &WinitGraphicsBackend<GlesRenderer>) -> Output {
     let mode = Mode {
-        size: backend.borrow().window_size(),
-        refresh: refresh_of(&backend.borrow()),
+        size: backend.window_size(),
+        refresh: refresh_of(backend),
     };
     let output = Output::new(
         "WINIT-1".to_string(),
@@ -55,98 +80,67 @@ pub fn init(
     );
     // Flipped180: what winit's GL surface needs to come out the right way up.
     OutputId::spawn_monitor(state, output.clone(), mode, Transform::Flipped180);
-
-    // Redraws only what changed since the last frame (nothing yet but the clear).
-    let mut damage_tracker = OutputDamageTracker::from_output(&output);
-
-    // What changed since the last frame drawn, for screen sharing: the
-    // window's damage is since its buffer's age (all of it, when that's
-    // unknown, as after a frame that wasn't shown).
-    let mut changes = OutputDamageTracker::from_output(&output);
-
-    dmabuf(state, &backend);
-
-    // Frames are drawn when something changed (Wayluck::queue_redraw), not
-    // all the time: a ping asks the window for one, however many asked.
-    let (ping, asked) = make_ping()?;
-    let window = backend.clone();
-    event_loop.handle().insert_source(asked, move |_, _, _| {
-        window.borrow().window().request_redraw();
-    })?;
-    state.redraw = Some(ping);
-    state.queue_redraw();
-
-    event_loop
-        .handle()
-        .insert_source(winit, move |event, _, state| match event {
-            WinitEvent::Resized { size, .. } => {
-                let mode = Mode {
-                    size,
-                    refresh: refresh_of(&backend.borrow()),
-                };
-                if let Some(old) = output.current_mode() {
-                    output.delete_mode(old);
-                }
-                output.change_current_state(Some(mode), None, None, None);
-                output.set_preferred(mode);
-                state.monitors_rearranged();
-                state.wm_output_changed(&output);
-                state.lay_out();
-                state.queue_redraw();
-            }
-            WinitEvent::Redraw => {
-                let mut backend = backend.borrow_mut();
-                // How old the buffer we're about to draw into is: only what
-                // changed since then is drawn again (0: unknown, all of it).
-                let age = backend.buffer_age().unwrap_or(0);
-
-                let rendered = match backend.bind() {
-                    Ok((renderer, mut framebuffer)) => render::render_output(
-                        state,
-                        &output,
-                        renderer,
-                        &mut framebuffer,
-                        &mut damage_tracker,
-                        age,
-                    ),
-                    Err(e) => return tracing::warn!("binding the window: {e}"),
-                };
-
-                match rendered {
-                    // Nothing changed after all: nothing to show.
-                    Ok(None) => {}
-                    Ok(Some(damage)) => {
-                        if let Err(e) = backend.submit(Some(&damage)) {
-                            tracing::warn!("showing the frame: {e}");
-                        }
-                    }
-                    Err(e) => tracing::warn!("rendering: {e}"),
-                }
-
-                // Did anything change since the last frame? (Not the damage
-                // drawn above: that's since the buffer's age.)
-                let elements = render::elements(state, &output, backend.renderer());
-                let changed = matches!(changes.damage_output(1, &elements),
-                    Ok((Some(d), _)) if !d.is_empty());
-                // Screenshots and screen sharing waiting for this frame.
-                screencopy::capture(state, &output, backend.renderer(), changed);
-                screencopy::capture_virtual(state, backend.renderer());
-                image_capture::capture_frames(state, backend.renderer());
-                // Clients waiting to draw again may now (no more frames are
-                // asked for: the next comes when something changes).
-                render::frame_done(state, &output);
-            }
-            WinitEvent::CloseRequested => state.loop_signal.stop(),
-            WinitEvent::Input(event) => state.handle_input(event),
-            WinitEvent::Focus(false) => state.release_all_keys(),
-            _ => {}
-        })?;
-    Ok(())
+    output
 }
 
-/// linux-dmabuf: the formats the renderer can import, and the importing.
-/// Version 4 tells clients which GPU wayluck renders on, if EGL can tell;
-/// version 3 otherwise.
+struct Window {
+    backend: Rc<RefCell<WinitGraphicsBackend<GlesRenderer>>>,
+    output: Output,
+    damage: OutputDamageTracker,
+    /// What changed since the last frame, for screen sharing.
+    changes: OutputDamageTracker,
+}
+
+impl Window {
+    fn resized(&self, state: &mut Wayluck, size: Size<i32, Physical>) {
+        let mode = Mode {
+            size,
+            refresh: refresh_of(&self.backend.borrow()),
+        };
+        if let Some(old) = self.output.current_mode() {
+            self.output.delete_mode(old);
+        }
+        self.output
+            .change_current_state(Some(mode), None, None, None);
+        self.output.set_preferred(mode);
+        state.monitors_rearranged();
+    }
+
+    fn redraw(&mut self, state: &mut Wayluck) {
+        let mut backend = self.backend.borrow_mut();
+        // 0: unknown, all of it.
+        let age = backend.buffer_age().unwrap_or(0);
+        let rendered = match backend.bind() {
+            Ok((renderer, mut framebuffer)) => render::render_output(
+                state,
+                &self.output,
+                renderer,
+                &mut framebuffer,
+                &mut self.damage,
+                age,
+            ),
+            Err(e) => return tracing::warn!("binding the window: {e}"),
+        };
+        match rendered {
+            Ok(None) => {} // nothing changed after all
+            Ok(Some(damage)) => {
+                if let Err(e) = backend.submit(Some(&damage)) {
+                    tracing::warn!("showing the frame: {e}");
+                }
+            }
+            Err(e) => tracing::warn!("rendering: {e}"),
+        }
+
+        let elements = render::elements(state, &self.output, backend.renderer());
+        let changed = matches!(self.changes.damage_output(1, &elements),
+            Ok((Some(d), _)) if !d.is_empty());
+        screencopy::capture(state, &self.output, backend.renderer(), changed);
+        screencopy::capture_virtual(state, backend.renderer());
+        image_capture::capture_frames(state, backend.renderer());
+        render::frame_done(state, &self.output);
+    }
+}
+
 fn dmabuf(state: &mut Wayluck, backend: &Rc<RefCell<WinitGraphicsBackend<GlesRenderer>>>) {
     let mut b = backend.borrow_mut();
     let formats = b.renderer().dmabuf_formats();

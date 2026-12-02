@@ -1,6 +1,3 @@
-//! Layer surfaces (bars, wallpapers, notifications) as the window manager
-//! hears of them.
-
 mod harness;
 
 use harness::{

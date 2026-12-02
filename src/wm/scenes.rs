@@ -6,7 +6,7 @@ use crate::{
     Wayluck,
     entities::{SceneId, WindowId},
     render::{argb, rounded::Outline},
-    windows::Change,
+    windows::{Change, SceneChange},
 };
 use smithay::{
     reexports::wayland_server::{Client, DataInit, Dispatch, DisplayHandle, backend::ClientId},
@@ -104,8 +104,8 @@ impl Dispatch<WayluckWmSceneV1, SceneId> for Wayluck {
                 transaction,
                 width,
                 height,
-            } => (transaction, Change::SceneSize(id, (width, height).into())),
-            Request::Outlines { transaction } => (transaction, Change::Outlines(id)),
+            } => (transaction, SceneChange::Size((width, height).into())),
+            Request::Outlines { transaction } => (transaction, SceneChange::Outlines),
             Request::Outline {
                 transaction,
                 x,
@@ -127,10 +127,10 @@ impl Dispatch<WayluckWmSceneV1, SceneId> for Wayluck {
                     color: argb(color).components(),
                     radius,
                 };
-                (transaction, Change::Outline(id, outline))
+                (transaction, SceneChange::Outline(outline))
             }
         };
-        add(&transaction, id, change);
+        add(&transaction, Change::Scene(id, change));
     }
 
     fn destroyed(state: &mut Self, _client: ClientId, _scene: &WayluckWmSceneV1, id: &SceneId) {

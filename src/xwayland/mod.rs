@@ -19,7 +19,10 @@ pub use hints::Hints;
 use rustix::io::FdFlags;
 pub use selection::WaylandSelections;
 use smithay::{
-    reexports::{calloop::LoopHandle, wayland_server::protocol::wl_surface::WlSurface},
+    reexports::{
+        calloop::LoopHandle,
+        wayland_server::{Client, protocol::wl_surface::WlSurface},
+    },
     utils::{Logical, Rectangle},
     wayland::{
         selection::SelectionTarget,
@@ -31,14 +34,15 @@ use smithay::{
     },
 };
 use std::{
-    os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
+    os::{
+        fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
+        unix::net::{UnixListener, UnixStream},
+    },
     process::Stdio,
 };
 pub use struts::Strut;
 
 impl Wayluck {
-    /// Start Xwayland (on its own display number, behind wayluck's: the
-    /// door), and be its window manager once it's ready.
     fn start_xwayland(&mut self, handle: &LoopHandle<'static, Wayluck>) {
         // Its display is claimed as the door's is, so no other wayluck takes
         // it: Xwayland listens where it's claimed (where wayluck reaches
@@ -48,9 +52,41 @@ impl Wayluck {
             tracing::warn!("no X clients: every X display is taken");
             return self.x_door_turn_away();
         };
+        let (xwayland, client) = match self.spawn_xwayland(number, &claimed) {
+            Ok(spawned) => spawned,
+            Err(e) => {
+                tracing::warn!("no X clients: can't start Xwayland: {e}");
+                return self.x_door_turn_away();
+            }
+        };
+        let number = xwayland.display_number();
+        let wm_handle = handle.clone();
+        let source = handle.insert_source(xwayland, move |event, _, state| match event {
+            XWaylandEvent::Ready { x11_socket, .. } => {
+                state.xwayland_ready(&wm_handle, x11_socket, client.clone(), number);
+            }
+            XWaylandEvent::Error => {
+                tracing::warn!("Xwayland exited while starting");
+                state.x_door_turn_away();
+            }
+        });
+        match source {
+            Ok(token) => self.xwayland = Some(token),
+            Err(e) => {
+                tracing::warn!("no X clients: {e}");
+                self.x_door_turn_away();
+            }
+        }
+    }
+
+    fn spawn_xwayland(
+        &self,
+        number: u32,
+        claimed: &UnixListener,
+    ) -> std::io::Result<(XWayland, Client)> {
         // Only the door may connect: by the cookie in the file in memory
-        // Xwayland's given (as its own descriptor, from its own /proc/self;
-        // kept from the programs wayluck starts, but for this one).
+        // Xwayland's given (as its own descriptor, from its own /proc/self; kept
+        // from the programs wayluck starts, but for this one).
         let authority = self.x_authority().map(|fd| fd.try_clone_to_owned());
         let authority = authority.and_then(|fd| fd.ok());
         let given: Vec<BorrowedFd> = (authority.iter().map(|fd| fd.as_fd()))
@@ -82,48 +118,32 @@ impl Wayluck {
             |_| (),
         );
         kept_on_exec(false);
-        let (xwayland, client) = match spawned {
-            Ok(spawned) => spawned,
+        spawned
+    }
+
+    fn xwayland_ready(
+        &mut self,
+        handle: &LoopHandle<'static, Wayluck>,
+        x11_socket: UnixStream,
+        client: Client,
+        number: u32,
+    ) {
+        let dh = self.display_handle.clone();
+        match X11Wm::start_wm(handle.clone(), &dh, x11_socket, client) {
+            Ok(wm) => {
+                tracing::info!("Xwayland ready on :{number}");
+                self.xwm = Some(wm);
+                selection::ready(self);
+                self.x_door_open(number);
+                self.x_hints_start();
+            }
             Err(e) => {
-                tracing::warn!("no X clients: can't start Xwayland: {e}");
-                return self.x_door_turn_away();
-            }
-        };
-        let number = xwayland.display_number();
-        let wm_handle = handle.clone();
-        let source = handle.insert_source(xwayland, move |event, _, state| match event {
-            XWaylandEvent::Ready { x11_socket, .. } => {
-                let dh = state.display_handle.clone();
-                match X11Wm::start_wm(wm_handle.clone(), &dh, x11_socket, client.clone()) {
-                    Ok(wm) => {
-                        tracing::info!("Xwayland ready on :{number}");
-                        state.xwm = Some(wm);
-                        selection::ready(state);
-                        state.x_door_open(number);
-                        state.x_hints_start();
-                    }
-                    Err(e) => {
-                        tracing::warn!("can't be Xwayland's window manager: {e}");
-                        state.x_door_turn_away();
-                    }
-                }
-            }
-            XWaylandEvent::Error => {
-                tracing::warn!("Xwayland exited while starting");
-                state.x_door_turn_away();
-            }
-        });
-        match source {
-            Ok(token) => self.xwayland = Some(token),
-            Err(e) => {
-                tracing::warn!("no X clients: {e}");
+                tracing::warn!("can't be Xwayland's window manager: {e}");
                 self.x_door_turn_away();
             }
         }
     }
 
-    /// Does an X window have the keyboard (not a Wayland window, a bar, or
-    /// nothing)?
     pub fn x_has_keyboard(&self) -> bool {
         let focus = self.seat.get_keyboard().and_then(|k| k.current_focus());
         matches!(focus, Some(KeyboardFocus::X11(..)))

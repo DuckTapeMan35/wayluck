@@ -18,7 +18,7 @@ use crate::{
         WorkspaceId, windows::Windows,
     },
     render::blur::Strength,
-    windows::Change,
+    windows::{Change, EffectsChange, ManagerChange, SeatChange},
 };
 use bindings::{ButtonBinding, KeyBinding};
 use protocol::{
@@ -51,6 +51,7 @@ pub struct WmState {
     pub manager: Option<WayluckWmManagerV1>,
     seat: Option<WayluckWmSeatV1>,
     effects: Option<WayluckWmEffectsV1>,
+    /// Scenes, workspaces and virtual outputs it made.
     pub owned: Vec<Entity>,
     pub name: Option<String>,
     outputs: HashMap<OutputId, WayluckWmOutputV1>,
@@ -113,7 +114,7 @@ impl Dispatch<WayluckWmManagerV1, ()> for Wayluck {
             }
             wayluck_wm_manager_v1::Request::Name { transaction, name } => {
                 if let Some(wm) = state.wm.id {
-                    transaction::add(&transaction, wm, Change::Name(name));
+                    transaction::add(&transaction, Change::Manager(wm, ManagerChange::Name(name)));
                 }
             }
             wayluck_wm_manager_v1::Request::PickerOffer {
@@ -124,8 +125,8 @@ impl Dispatch<WayluckWmManagerV1, ()> for Wayluck {
             } => {
                 let output = outputs::output_of(state, &output);
                 if let (Some(wm), Some(output)) = (state.wm.id, output) {
-                    let offer = Change::PickerOffer(scene, output, name);
-                    transaction::add(&transaction, wm, offer);
+                    let offer = ManagerChange::PickerOffer(scene, output, name);
+                    transaction::add(&transaction, Change::Manager(wm, offer));
                 }
             }
             wayluck_wm_manager_v1::Request::Scene { id } => {
@@ -266,6 +267,9 @@ impl Wayluck {
         for (layer, output) in layers {
             self.wm_layer_added(&layer, &output);
         }
+        // Windows that have committed (and X windows); the rest are
+        // announced at their first commit.
+        // Nothing is shown until it says what (its first transaction).
         self.scenes.show_nothing();
         self.sync_space();
         let ids: Vec<WindowId> = self
@@ -302,7 +306,7 @@ impl Dispatch<WayluckWmSeatV1, SeatId> for Wayluck {
             Request::Focus {
                 transaction,
                 window,
-            } => (transaction, Change::Focus(window.as_ref().map(id_of))),
+            } => (transaction, SeatChange::Focus(window.as_ref().map(id_of))),
             Request::Keymap {
                 transaction,
                 model,
@@ -311,19 +315,19 @@ impl Dispatch<WayluckWmSeatV1, SeatId> for Wayluck {
                 options,
             } => (
                 transaction,
-                Change::Keymap([model, layout, variant, options]),
+                SeatChange::Keymap([model, layout, variant, options]),
             ),
-            Request::Layout { transaction, index } => (transaction, Change::Layout(index)),
+            Request::Layout { transaction, index } => (transaction, SeatChange::Layout(index)),
             Request::GrabPointer {
                 transaction,
                 grabbed,
-            } => (transaction, Change::GrabPointer(grabbed != 0)),
+            } => (transaction, SeatChange::GrabPointer(grabbed != 0)),
             Request::WarpPointer { transaction, x, y } => (
                 transaction,
-                Change::WarpPointer((x as f64, y as f64).into()),
+                SeatChange::WarpPointer((x as f64, y as f64).into()),
             ),
         };
-        transaction::add(&transaction, *id, change);
+        transaction::add(&transaction, Change::Seat(*id, change));
     }
 }
 
@@ -349,7 +353,7 @@ impl Dispatch<WayluckWmEffectsV1, EffectsId> for Wayluck {
                 else {
                     return;
                 };
-                (transaction, Change::Animation(None, Some(setting)))
+                (transaction, EffectsChange::Animation(setting))
             }
             Request::Spring {
                 transaction,
@@ -359,7 +363,7 @@ impl Dispatch<WayluckWmEffectsV1, EffectsId> for Wayluck {
                 let Some(setting) = transaction::spring(&transaction, stiffness, damping) else {
                     return;
                 };
-                (transaction, Change::Animation(None, Some(setting)))
+                (transaction, EffectsChange::Animation(setting))
             }
             Request::Blur {
                 transaction,
@@ -373,9 +377,9 @@ impl Dispatch<WayluckWmEffectsV1, EffectsId> for Wayluck {
                     );
                     return;
                 };
-                (transaction, Change::BlurStrength(strength))
+                (transaction, EffectsChange::Blur(strength))
             }
         };
-        transaction::add(&transaction, *id, change);
+        transaction::add(&transaction, Change::Effects(*id, change));
     }
 }

@@ -6,7 +6,11 @@ use super::{
     scene_of,
     transaction::add,
 };
-use crate::{Wayluck, entities::OutputId, windows::Change};
+use crate::{
+    Wayluck,
+    entities::OutputId,
+    windows::{Change, OutputChange},
+};
 use smithay::{
     output::Output,
     reexports::wayland_server::{
@@ -106,7 +110,7 @@ impl Wayluck {
 
 impl Dispatch<WayluckWmOutputV1, OutputData> for Wayluck {
     fn request(
-        state: &mut Self,
+        _state: &mut Self,
         _client: &Client,
         _resource: &WayluckWmOutputV1,
         request: wayluck_wm_output_v1::Request,
@@ -120,14 +124,8 @@ impl Dispatch<WayluckWmOutputV1, OutputData> for Wayluck {
         let Some(id) = *id else {
             return;
         };
-        let Some(output) = state.outputs.get(id).cloned() else {
-            return;
-        };
-        add(
-            &transaction,
-            id,
-            Change::Show(output, scene.as_ref().map(scene_of)),
-        );
+        let show = OutputChange::Show(scene.as_ref().map(scene_of));
+        add(&transaction, Change::Output(id, show));
     }
 
     fn destroyed(state: &mut Self, _client: ClientId, object: &WayluckWmOutputV1, id: &OutputData) {

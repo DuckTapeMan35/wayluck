@@ -13,7 +13,7 @@ use smithay::{
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
         drm::{
-            DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, NodeType,
+            DrmDevice, DrmDeviceFd, DrmDeviceNotifier, DrmEvent, DrmNode, NodeType,
             compositor::{DrmCompositor, FrameFlags},
             exporter::gbm::GbmFramebufferExporter,
         },
@@ -40,17 +40,15 @@ use smithay::{
         drm_syncobj::{DrmSyncobjState, supports_syncobj_eventfd},
     },
 };
-use std::{cell::RefCell, collections::HashSet, error::Error, rc::Rc};
+use std::{cell::RefCell, collections::HashSet, error::Error, path::Path, rc::Rc};
 
 type Gpus = GpuManager<GbmGlesBackend<GlesRenderer, DrmDeviceFd>>;
 type Compositor =
     DrmCompositor<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>;
 
-/// The backend's own state, shared by its event sources.
 struct Udev {
     /// Kept for as long as wayluck has the session: dropping it gives the TTY back.
     _session: LibSeatSession,
-    /// The keyboards and mice: let go of with the GPU, taken back with it.
     libinput: Libinput,
     node: DrmNode,
     gpus: Gpus,
@@ -63,9 +61,6 @@ struct Udev {
     screens: Vec<Screen>,
 }
 
-/// A monitor shown: its connector, the CRTC driving it, and what puts
-/// frames on it (smithay's DrmCompositor, which tracks damage and puts
-/// buffers straight on display planes when it can).
 struct Screen {
     connector: connector::Handle,
     crtc: crtc::Handle,
@@ -84,57 +79,19 @@ pub fn init(
     state: &mut Wayluck,
 ) -> Result<(), Box<dyn Error>> {
     // The session: logind or seatd hands over the devices of this seat.
-    let (mut session, session_events) = LibSeatSession::new()?;
+    let (session, session_events) = LibSeatSession::new()?;
     let seat = session.seat();
-
     // The GPU: the one that drives the boot display, or else the first.
     let path = primary_gpu(&seat)?
         .or_else(|| all_gpus(&seat).ok()?.into_iter().next())
         .ok_or("no GPU on this seat")?;
-    let node = DrmNode::from_path(&path)?
-        .node_with_type(NodeType::Render)
-        .and_then(Result::ok)
-        .unwrap_or(DrmNode::from_path(&path)?);
-    tracing::info!("GPU {} (renders on {node})", path.display());
-    let fd = session.open(
-        &path,
-        OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
-    )?;
-    let fd = DrmDeviceFd::new(DeviceFd::from(fd));
-    let (drm, drm_events) = DrmDevice::new(fd.clone(), true)?;
-    // Explicit sync, if the GPU's driver can wait on its timelines.
-    if supports_syncobj_eventfd(&fd) {
-        let syncobj = DrmSyncobjState::new::<Wayluck>(&state.display_handle, fd.clone());
-        state.syncobj_state = Some(syncobj);
-        tracing::info!("explicit sync (linux-drm-syncobj)");
-    }
-    let gbm = GbmDevice::new(fd.clone())?;
-    let mut gpus: Gpus = GpuManager::new(GbmGlesBackend::default())?;
-    gpus.as_mut().add_node(node, gbm.clone())?;
-    let render_formats = {
-        let mut renderer = gpus.single_renderer(&node)?;
-        let context = renderer.as_mut().egl_context();
-        context.dmabuf_render_formats().iter().copied().collect()
-    };
-
-    // Input: libinput opens the seat's keyboards and mice through the
-    // session, as the GPU was.
-    let mut libinput = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
-    libinput
-        .udev_assign_seat(&seat)
-        .map_err(|()| "libinput couldn't take this seat's devices")?;
-    event_loop.handle().insert_source(
-        LibinputInputBackend::new(libinput.clone()),
-        |event, _, state| {
-            if let InputEvent::DeviceAdded { device } = &event {
-                tracing::info!("input: {}", device.name());
-            }
-            state.handle_input(event);
-        },
-    )?;
+    let libinput = take_input(event_loop, &session, &seat)?;
+    let vt = session.clone();
+    let (udev, drm_events) = open_gpu(state, session, libinput, &path)?;
+    let udev = Rc::new(RefCell::new(udev));
+    dmabuf(state, &udev)?;
 
     // Ctrl+Alt+F-keys ask the session for another TTY.
-    let vt = session.clone();
     state.change_vt = Some(Box::new(move |n| {
         if let Err(e) = vt.clone().change_vt(n) {
             tracing::warn!("switching to TTY {n}: {e}");
@@ -142,51 +99,11 @@ pub fn init(
     }));
     // There's no host to draw the pointer: wayluck does.
     state.cursor.drawn = true;
-
-    let udev = Rc::new(RefCell::new(Udev {
-        _session: session,
-        libinput,
-        node,
-        gpus,
-        drm,
-        fd,
-        gbm,
-        render_formats,
-        screens: Vec::new(),
-    }));
-    dmabuf(state, &udev)?;
-
     let u = udev.clone();
-    state.blank_monitor = Some(Box::new(move |output| {
-        let mut udev = u.borrow_mut();
-        let Some(screen) = udev.screens.iter_mut().find(|s| s.output == *output) else {
-            return;
-        };
-        if let Err(e) = screen.compositor.clear() {
-            tracing::warn!("{}: blanking: {e}", output.name());
-        }
-        screen.in_flight = false;
-        screen.again = false;
-    }));
-
-    // Another mode for a monitor: shown from its next frame.
+    state.blank_monitor = Some(Box::new(move |output| blank(&u, output)));
     let u = udev.clone();
-    state.set_mode = Some(Box::new(move |output, mode| {
-        let mut udev = u.borrow_mut();
-        let Some(screen) = udev.screens.iter_mut().find(|s| s.output == *output) else {
-            return false;
-        };
-        let Some(&drm) = screen.modes.iter().find(|&&m| Mode::from(m) == mode) else {
-            return false;
-        };
-        match screen.compositor.use_mode(drm) {
-            Ok(()) => true,
-            Err(e) => {
-                tracing::warn!("{}: another mode: {e}", output.name());
-                false
-            }
-        }
-    }));
+    state.set_mode = Some(Box::new(move |output, mode| set_mode(&u, output, mode)));
+
     // The monitors connected now; then those plugged in or out, as udev
     // says the GPU changed.
     scan(state, &udev);
@@ -211,73 +128,171 @@ pub fn init(
     state.redraw = Some(ping);
     state.queue_redraw();
 
-    // A vblank: the frame queued is on screen. Clients may draw again, and
-    // a change that waited for it is drawn now.
     let u = udev.clone();
     event_loop
         .handle()
         .insert_source(drm_events, move |event, _, state| match event {
-            DrmEvent::VBlank(crtc) => {
-                let shown = {
-                    let mut udev = u.borrow_mut();
-                    let screen = udev.screens.iter_mut().find(|s| s.crtc == crtc);
-                    screen.map(|screen| {
-                        if let Err(e) = screen.compositor.frame_submitted() {
-                            tracing::warn!("a frame shown: {e}");
-                        }
-                        screen.in_flight = false;
-                        (screen.output.clone(), std::mem::take(&mut screen.again))
-                    })
-                };
-                if let Some((output, again)) = shown {
-                    render::frame_done(state, &output);
-                    if again {
-                        draw_or_wait(state, &u, &output);
-                        finish_frame(state, &u);
-                    }
-                }
-            }
+            DrmEvent::VBlank(crtc) => vblank(state, &u, crtc),
             DrmEvent::Error(e) => tracing::warn!("DRM: {e}"),
         })?;
-
-    // Another TTY: the GPU isn't ours meanwhile. Back: draw it all again.
     let u = udev.clone();
     event_loop
         .handle()
         .insert_source(session_events, move |event, _, state| match event {
-            SessionEvent::PauseSession => {
-                tracing::info!("session paused");
-                let mut udev = u.borrow_mut();
-                udev.libinput.suspend();
-                udev.drm.pause();
-            }
-            SessionEvent::ActivateSession => {
-                tracing::info!("session back");
-                let mut udev = u.borrow_mut();
-                if let Err(e) = udev.drm.activate(false) {
-                    tracing::warn!("taking the GPU back: {e}");
-                }
-                if udev.libinput.resume().is_err() {
-                    tracing::warn!("taking the input devices back");
-                }
-                for screen in &mut udev.screens {
-                    if let Err(e) = screen.compositor.reset_state() {
-                        tracing::warn!("resetting {}: {e}", screen.output.name());
-                    }
-                    screen.in_flight = false;
-                }
-                drop(udev);
-                // Monitors may have come or gone meanwhile.
-                scan(state, &u);
-                state.queue_redraw();
-            }
+            SessionEvent::PauseSession => pause(&u),
+            SessionEvent::ActivateSession => resume(state, &u),
         })?;
     Ok(())
 }
 
-/// The monitors as they are now: one connected and not shown yet is
-/// shown, at the mode it prefers, on a CRTC no other uses; one shown and
-/// no longer connected goes.
+fn blank(udev: &Rc<RefCell<Udev>>, output: &Output) {
+    let mut udev = udev.borrow_mut();
+    let Some(screen) = udev.screens.iter_mut().find(|s| s.output == *output) else {
+        return;
+    };
+    if let Err(e) = screen.compositor.clear() {
+        tracing::warn!("{}: blanking: {e}", output.name());
+    }
+    screen.in_flight = false;
+    screen.again = false;
+}
+
+fn set_mode(udev: &Rc<RefCell<Udev>>, output: &Output, mode: Mode) -> bool {
+    let mut udev = udev.borrow_mut();
+    let Some(screen) = udev.screens.iter_mut().find(|s| s.output == *output) else {
+        return false;
+    };
+    let Some(&drm) = screen.modes.iter().find(|&&m| Mode::from(m) == mode) else {
+        return false;
+    };
+    match screen.compositor.use_mode(drm) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!("{}: another mode: {e}", output.name());
+            false
+        }
+    }
+}
+
+// The frame queued is on screen: clients may draw again, and a change that
+// waited for it is drawn now.
+fn vblank(state: &mut Wayluck, udev: &Rc<RefCell<Udev>>, crtc: crtc::Handle) {
+    let shown = {
+        let mut u = udev.borrow_mut();
+        let screen = u.screens.iter_mut().find(|s| s.crtc == crtc);
+        screen.map(|screen| {
+            if let Err(e) = screen.compositor.frame_submitted() {
+                tracing::warn!("a frame shown: {e}");
+            }
+            screen.in_flight = false;
+            (screen.output.clone(), std::mem::take(&mut screen.again))
+        })
+    };
+    if let Some((output, again)) = shown {
+        render::frame_done(state, &output);
+        if again {
+            draw_or_wait(state, udev, &output);
+            finish_frame(state, udev);
+        }
+    }
+}
+
+// Another TTY: the GPU isn't ours meanwhile.
+fn pause(udev: &Rc<RefCell<Udev>>) {
+    tracing::info!("session paused");
+    let mut udev = udev.borrow_mut();
+    udev.libinput.suspend();
+    udev.drm.pause();
+}
+
+fn resume(state: &mut Wayluck, udev: &Rc<RefCell<Udev>>) {
+    tracing::info!("session back");
+    let mut u = udev.borrow_mut();
+    if let Err(e) = u.drm.activate(false) {
+        tracing::warn!("taking the GPU back: {e}");
+    }
+    if u.libinput.resume().is_err() {
+        tracing::warn!("taking the input devices back");
+    }
+    for screen in &mut u.screens {
+        if let Err(e) = screen.compositor.reset_state() {
+            tracing::warn!("resetting {}: {e}", screen.output.name());
+        }
+        screen.in_flight = false;
+    }
+    drop(u);
+    // Monitors may have come or gone meanwhile.
+    scan(state, udev);
+    state.queue_redraw();
+}
+
+// libinput opens the seat's keyboards and mice through the session, as the GPU is.
+fn take_input(
+    event_loop: &mut EventLoop<'static, Wayluck>,
+    session: &LibSeatSession,
+    seat: &str,
+) -> Result<Libinput, Box<dyn Error>> {
+    let mut libinput = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
+    libinput
+        .udev_assign_seat(seat)
+        .map_err(|()| "libinput couldn't take this seat's devices")?;
+    event_loop.handle().insert_source(
+        LibinputInputBackend::new(libinput.clone()),
+        |event, _, state| {
+            if let InputEvent::DeviceAdded { device } = &event {
+                tracing::info!("input: {}", device.name());
+            }
+            state.handle_input(event);
+        },
+    )?;
+    Ok(libinput)
+}
+
+fn open_gpu(
+    state: &mut Wayluck,
+    mut session: LibSeatSession,
+    libinput: Libinput,
+    path: &Path,
+) -> Result<(Udev, DrmDeviceNotifier), Box<dyn Error>> {
+    let node = DrmNode::from_path(path)?
+        .node_with_type(NodeType::Render)
+        .and_then(Result::ok)
+        .unwrap_or(DrmNode::from_path(path)?);
+    tracing::info!("GPU {} (renders on {node})", path.display());
+    let fd = session.open(
+        path,
+        OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
+    )?;
+    let fd = DrmDeviceFd::new(DeviceFd::from(fd));
+    let (drm, drm_events) = DrmDevice::new(fd.clone(), true)?;
+    // Explicit sync, if the GPU's driver can wait on its timelines.
+    if supports_syncobj_eventfd(&fd) {
+        let syncobj = DrmSyncobjState::new::<Wayluck>(&state.display_handle, fd.clone());
+        state.syncobj_state = Some(syncobj);
+        tracing::info!("explicit sync (linux-drm-syncobj)");
+    }
+    let gbm = GbmDevice::new(fd.clone())?;
+    let mut gpus: Gpus = GpuManager::new(GbmGlesBackend::default())?;
+    gpus.as_mut().add_node(node, gbm.clone())?;
+    let render_formats = {
+        let mut renderer = gpus.single_renderer(&node)?;
+        let context = renderer.as_mut().egl_context();
+        context.dmabuf_render_formats().iter().copied().collect()
+    };
+    let udev = Udev {
+        _session: session,
+        libinput,
+        node,
+        gpus,
+        drm,
+        fd,
+        gbm,
+        render_formats,
+        screens: Vec::new(),
+    };
+    Ok((udev, drm_events))
+}
+
 fn scan(state: &mut Wayluck, udev: &Rc<RefCell<Udev>>) {
     let connected = match connected(&udev.borrow().fd) {
         Ok(connected) => connected,
@@ -315,8 +330,6 @@ fn scan(state: &mut Wayluck, udev: &Rc<RefCell<Udev>>) {
     }
 }
 
-/// The connectors with a monitor on them, and the mode each prefers (or
-/// else its first).
 fn connected(
     fd: &DrmDeviceFd,
 ) -> Result<Vec<(connector::Info, smithay::reexports::drm::control::Mode)>, Box<dyn Error>> {
@@ -337,8 +350,6 @@ fn connected(
     Ok(connected)
 }
 
-/// Show the monitor on a connector: a CRTC no other monitor uses, buffers
-/// the GPU renders into and the monitor can show, and an output for it.
 fn show(
     state: &mut Wayluck,
     udev: &Rc<RefCell<Udev>>,
@@ -403,7 +414,6 @@ fn show(
     Ok(())
 }
 
-/// Draw every monitor: now, or after its frame on its way.
 fn draw_all(state: &mut Wayluck, udev: &Rc<RefCell<Udev>>) {
     let outputs: Vec<Output> = udev
         .borrow()
@@ -417,7 +427,6 @@ fn draw_all(state: &mut Wayluck, udev: &Rc<RefCell<Udev>>) {
     finish_frame(state, udev);
 }
 
-/// Draw a frame on output now, or after the one on its way.
 fn draw_or_wait(state: &mut Wayluck, udev: &Rc<RefCell<Udev>>, output: &Output) {
     let mut u = udev.borrow_mut();
     let Udev {
@@ -469,7 +478,6 @@ fn draw_or_wait(state: &mut Wayluck, udev: &Rc<RefCell<Udev>>, output: &Output) 
     }
 }
 
-/// After drawing: screenshots and screen sharing waiting for a frame.
 fn finish_frame(state: &mut Wayluck, udev: &Rc<RefCell<Udev>>) {
     let mut u = udev.borrow_mut();
     let Udev { node, gpus, .. } = &mut *u;

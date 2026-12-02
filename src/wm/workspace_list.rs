@@ -1,6 +1,9 @@
 use crate::{
     Wayluck,
-    entities::{WorkspaceId, workspaces::State},
+    entities::{
+        WorkspaceId,
+        workspaces::{State, Workspace},
+    },
 };
 use smithay::{
     output::Output,
@@ -24,38 +27,30 @@ pub struct WorkspaceList {
     bound: Vec<Bound>,
 }
 
-/// One client's view: what it's been told.
 struct Bound {
     manager: ExtWorkspaceManagerV1,
     groups: Vec<Group>,
     workspaces: Vec<Told>,
 }
 
-/// A group: the workspaces on an output, or on none in particular (None).
 struct Group {
     output: Option<Output>,
     handle: ExtWorkspaceGroupHandleV1,
-    /// The client's wl_outputs it's said to be on.
     entered: Vec<WlOutput>,
 }
 
-/// A workspace, and what the client was last told of it.
 struct Told {
     id: WorkspaceId,
     handle: ExtWorkspaceHandleV1,
     name: String,
     state: State,
     number: u32,
-    /// The group it's in (None: none yet).
     group: Option<Option<Output>>,
 }
 
-/// What a client's manager carries: the workspaces asked to be shown,
-/// until it commits.
 #[derive(Default)]
 pub struct Asked(Mutex<Vec<WorkspaceId>>);
 
-/// What a client's workspace handle carries.
 pub struct Handle {
     id: WorkspaceId,
     manager: ExtWorkspaceManagerV1,
@@ -66,8 +61,6 @@ impl Wayluck {
         dh.create_global::<Wayluck, ExtWorkspaceManagerV1, _>(1, ());
     }
 
-    /// What's said of workspaces (or the outputs they're on) changed: every
-    /// client hears what's new.
     pub fn workspace_list_changed(&mut self) {
         let mut bound = std::mem::take(&mut self.workspace_list.bound);
         for b in &mut bound {
@@ -80,34 +73,47 @@ impl Wayluck {
         let Some(client) = b.manager.client() else {
             return;
         };
-        let mut told = false;
-        // A group for each output workspaces are on, in their order.
         let mut keys: Vec<Option<Output>> = Vec::new();
         for workspace in self.workspaces.iter() {
             if !keys.contains(&workspace.output) {
                 keys.push(workspace.output.clone());
             }
         }
-        for key in &keys {
+        let told = [
+            self.add_groups(&client, b, &keys),
+            self.tell_group_outputs(&client, b),
+            self.tell_workspaces(&client, b),
+            self.remove_gone(b, &keys),
+        ];
+        if told.contains(&true) {
+            b.manager.done();
+        }
+    }
+
+    fn add_groups(&self, client: &Client, b: &mut Bound, keys: &[Option<Output>]) -> bool {
+        let mut told = false;
+        for key in keys {
             if b.groups.iter().any(|g| &g.output == key) {
                 continue;
             }
-            let Some(handle) = self.new_resource::<ExtWorkspaceGroupHandleV1, _>(&client, b, ())
+            let Some(handle) = self.new_resource::<ExtWorkspaceGroupHandleV1, _>(client, b, ())
             else {
                 continue;
             };
             b.manager.workspace_group(&handle);
             handle.capabilities(GroupCapabilities::empty());
-            let output = key.clone();
-            let entered = Vec::new();
             b.groups.push(Group {
-                output,
+                output: key.clone(),
                 handle,
-                entered,
+                entered: Vec::new(),
             });
             told = true;
         }
-        // Each group's outputs, as the client's wl_outputs for them.
+        told
+    }
+
+    fn tell_group_outputs(&self, client: &Client, b: &mut Bound) -> bool {
+        let mut told = false;
         for group in &mut b.groups {
             let outputs: Vec<Output> = match &group.output {
                 Some(output) => vec![output.clone()],
@@ -117,7 +123,7 @@ impl Wayluck {
                     .collect(),
             };
             let wanted: Vec<WlOutput> = (outputs.iter())
-                .flat_map(|o| o.client_outputs(&client))
+                .flat_map(|o| o.client_outputs(client))
                 .collect();
             for output in wanted.iter().filter(|o| !group.entered.contains(o)) {
                 group.handle.output_enter(output);
@@ -131,76 +137,63 @@ impl Wayluck {
             }
             group.entered = wanted;
         }
-        // The workspaces, numbered in order.
+        told
+    }
+
+    fn tell_workspaces(&self, client: &Client, b: &mut Bound) -> bool {
+        let mut told = false;
         for (number, workspace) in self.workspaces.iter().enumerate() {
             let number = number as u32;
-            let at = b.workspaces.iter().position(|t| t.id == workspace.id);
-            let at = match at {
+            let at = match b.workspaces.iter().position(|t| t.id == workspace.id) {
                 Some(at) => at,
-                None => {
-                    let data = Handle {
-                        id: workspace.id,
-                        manager: b.manager.clone(),
-                    };
-                    let Some(handle) =
-                        self.new_resource::<ExtWorkspaceHandleV1, _>(&client, b, data)
-                    else {
-                        continue;
-                    };
-                    b.manager.workspace(&handle);
-                    handle.capabilities(WorkspaceCapabilities::Activate);
-                    handle.name(workspace.name.clone());
-                    handle.coordinates(number.to_ne_bytes().to_vec());
-                    handle.state(bits(workspace.state));
-                    b.workspaces.push(Told {
-                        id: workspace.id,
-                        handle,
-                        name: workspace.name.clone(),
-                        state: workspace.state,
-                        number,
-                        group: None,
-                    });
-                    told = true;
-                    b.workspaces.len() - 1
-                }
+                None => match self.announce(client, b, workspace, number) {
+                    Some(at) => {
+                        told = true;
+                        at
+                    }
+                    None => continue,
+                },
             };
-            let t = &mut b.workspaces[at];
-            if t.name != workspace.name {
-                t.handle.name(workspace.name.clone());
-                t.name = workspace.name.clone();
-                told = true;
-            }
-            if t.number != number {
-                t.handle.coordinates(number.to_ne_bytes().to_vec());
-                t.number = number;
-                told = true;
-            }
-            if t.state != workspace.state {
-                t.handle.state(bits(workspace.state));
-                t.state = workspace.state;
-                told = true;
-            }
-            if t.group.as_ref() != Some(&workspace.output) {
-                if let Some(old) = &t.group
-                    && let Some(group) = b.groups.iter().find(|g| &g.output == old)
-                {
-                    group.handle.workspace_leave(&t.handle);
-                }
-                if let Some(group) = b.groups.iter().find(|g| g.output == workspace.output) {
-                    group.handle.workspace_enter(&t.handle);
-                }
-                t.group = Some(workspace.output.clone());
-                told = true;
-            }
+            told |= retell(&mut b.workspaces[at], &b.groups, workspace, number);
         }
-        // Workspaces gone: out of their group first, as groups gone are.
+        told
+    }
+
+    fn announce(
+        &self,
+        client: &Client,
+        b: &mut Bound,
+        workspace: &Workspace,
+        number: u32,
+    ) -> Option<usize> {
+        let data = Handle {
+            id: workspace.id,
+            manager: b.manager.clone(),
+        };
+        let handle = self.new_resource::<ExtWorkspaceHandleV1, _>(client, b, data)?;
+        b.manager.workspace(&handle);
+        handle.capabilities(WorkspaceCapabilities::Activate);
+        handle.name(workspace.name.clone());
+        handle.coordinates(number.to_ne_bytes().to_vec());
+        handle.state(bits(workspace.state));
+        b.workspaces.push(Told {
+            id: workspace.id,
+            handle,
+            name: workspace.name.clone(),
+            state: workspace.state,
+            number,
+            group: None,
+        });
+        Some(b.workspaces.len() - 1)
+    }
+
+    fn remove_gone(&self, b: &mut Bound, keys: &[Option<Output>]) -> bool {
+        let mut told = false;
         b.workspaces.retain(|t| {
             if self.workspaces.exists(t.id) {
                 return true;
             }
-            if let Some(old) = &t.group
-                && let Some(group) = b.groups.iter().find(|g| &g.output == old)
-            {
+            if let Some(group) = group_of(&b.groups, t) {
                 group.handle.workspace_leave(&t.handle);
             }
             t.handle.removed();
@@ -215,9 +208,7 @@ impl Wayluck {
             told = true;
             false
         });
-        if told {
-            b.manager.done();
-        }
+        told
     }
 
     fn new_resource<I, D>(&self, client: &Client, b: &Bound, data: D) -> Option<I>
@@ -231,7 +222,41 @@ impl Wayluck {
     }
 }
 
-/// A workspace's state, as the protocol has it.
+fn retell(t: &mut Told, groups: &[Group], workspace: &Workspace, number: u32) -> bool {
+    let mut told = false;
+    if t.name != workspace.name {
+        t.handle.name(workspace.name.clone());
+        t.name = workspace.name.clone();
+        told = true;
+    }
+    if t.number != number {
+        t.handle.coordinates(number.to_ne_bytes().to_vec());
+        t.number = number;
+        told = true;
+    }
+    if t.state != workspace.state {
+        t.handle.state(bits(workspace.state));
+        t.state = workspace.state;
+        told = true;
+    }
+    if t.group.as_ref() != Some(&workspace.output) {
+        if let Some(group) = group_of(groups, t) {
+            group.handle.workspace_leave(&t.handle);
+        }
+        if let Some(group) = groups.iter().find(|g| g.output == workspace.output) {
+            group.handle.workspace_enter(&t.handle);
+        }
+        t.group = Some(workspace.output.clone());
+        told = true;
+    }
+    told
+}
+
+fn group_of<'a>(groups: &'a [Group], t: &Told) -> Option<&'a Group> {
+    let output = t.group.as_ref()?;
+    groups.iter().find(|g| &g.output == output)
+}
+
 fn bits(state: State) -> ext_workspace_handle_v1::State {
     let mut bits = ext_workspace_handle_v1::State::empty();
     bits.set(ext_workspace_handle_v1::State::Active, state.active);
@@ -241,7 +266,6 @@ fn bits(state: State) -> ext_workspace_handle_v1::State {
 }
 
 impl GlobalDispatch<ExtWorkspaceManagerV1, ()> for Wayluck {
-    /// A new client's view: told everything there is at once.
     fn bind(
         state: &mut Self,
         _dh: &DisplayHandle,
@@ -293,7 +317,6 @@ impl Dispatch<ExtWorkspaceManagerV1, Asked> for Wayluck {
 }
 
 impl Dispatch<ExtWorkspaceHandleV1, Handle> for Wayluck {
-    /// Asking to show it, until the client commits; nothing else is offered.
     fn request(
         _state: &mut Self,
         _client: &Client,
@@ -312,7 +335,6 @@ impl Dispatch<ExtWorkspaceHandleV1, Handle> for Wayluck {
 }
 
 impl Dispatch<ExtWorkspaceGroupHandleV1, ()> for Wayluck {
-    /// Nothing is offered (making workspaces).
     fn request(
         _state: &mut Self,
         _client: &Client,

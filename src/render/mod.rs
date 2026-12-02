@@ -34,7 +34,7 @@ use smithay::{
     output::Output,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     render_elements,
-    utils::{Logical, Physical, Point, Rectangle, Scale},
+    utils::{Logical, Physical, Point, Rectangle, Scale, Size},
     wayland::{seat::WaylandFocus, shell::wlr_layer::Layer},
 };
 use std::{
@@ -118,125 +118,213 @@ where
     let Some(area) = state.space.output_geometry(output) else {
         return Vec::new();
     };
+    let frame = Frame {
+        scale,
+        whole: Rectangle::from_size(area.size.to_physical_precise_round(scale)),
+        now: Instant::now(),
+    };
     let mut elements = Vec::new();
-
-    let layers_from = state.layers_from(output);
-    let above = state.layers(output, Side::Above);
-    let whole = Rectangle::from_size(area.size.to_physical_precise_round(scale));
     let mut blurred = Vec::new();
+
+    // A virtual output's layer surfaces are its template's.
+    let layers_from = state.layers_from(output);
     if let Some(from) = &layers_from {
+        let above = state.layers(output, Side::Above);
         let looks = &mut state.layers.looks;
         let drawing = (&mut elements, &mut blurred);
         layer_elements(from, renderer, scale, above, looks, drawing);
     }
-
-    for menu in state.x_menus_shown().rev() {
-        if let Some(x11) = menu.x11_surface() {
-            let at = x11.last_configure().loc - area.loc;
-            elements.extend(window_elements(renderer, menu, at, scale, 0, None));
-        }
-    }
-
-    for dock in state.x_placed.docks().rev() {
-        if let Some(x11) = dock.x11_surface() {
-            let at = x11.last_configure().loc - area.loc;
-            elements.extend(window_elements(renderer, dock, at, scale, 0, None));
-        }
-    }
+    elements.extend(x_elements(state, renderer, area.loc, scale));
 
     let shown: Vec<_> = (state.scenes.shown_on(output))
         .map(|scene| scene.windows().rev().collect())
         .unwrap_or_default();
-    let now = Instant::now();
     for (id, at) in shown {
-        let Some(window) = state.windows.get(id).cloned() else {
-            continue;
-        };
-
-        let size = window.geometry().size;
-        let moving = state.windows.animated_at(id, now);
-        let still = (state.windows.drawn_from(id, at, size), size);
-        let (at, drawn_size) = moving.map_or(still, |r| (r.loc, r.size));
-        let border = state.windows.border_mut(id);
-        let radius = border.as_ref().map_or(0, |b| b.radius);
-        let ids = border.map(|b| &mut b.clip_ids);
-        let mut drawn = window_elements(renderer, &window, at, scale, radius, ids);
-        if moving.is_some()
-            && let Some(ids) = state.windows.animation_ids(id)
-            && size.w > 0
-            && size.h > 0
-        {
-            let origin = at.to_physical_precise_round(scale);
-            let by = Scale::from((
-                drawn_size.w as f64 / size.w as f64,
-                drawn_size.h as f64 / size.h as f64,
-            ));
-            drawn = Resized::many(drawn, (origin, by), Point::default(), whole, scale, ids);
-        }
-        elements.extend(drawn);
-
-        let content = Rectangle::new(at, drawn_size);
-        let part = match state.windows.blur_mode(id) {
-            blur::Mode::On => Some(blur::Part::Whole),
-            blur::Mode::Off => None,
-            // Where it asks, stretched with it if it's on its way somewhere.
-            blur::Mode::Client => blur_region(&window).filter(|r| !r.is_empty()).map(|rects| {
-                let (sx, sy) = (
-                    drawn_size.w as f64 / size.w.max(1) as f64,
-                    drawn_size.h as f64 / size.h.max(1) as f64,
-                );
-                let rects = (rects.into_iter())
-                    .map(|r| {
-                        r.to_f64()
-                            .upscale((sx, sy))
-                            .to_physical(scale)
-                            .to_i32_round()
-                    })
-                    .collect();
-                blur::Part::Only(rects)
-            }),
-        };
-        if let Some(part) = part {
-            blurred.push(Blurred {
-                at: elements.len(),
-                whose: Whose::Window(id),
-                rect: content.to_physical_precise_round(scale),
-                part,
-                radius: radius as f64 * scale.x,
-            });
-        }
-
-        let mut around = (content, radius);
-        if let Some(border) = state.windows.border_mut(id) {
-            around = border.outer(content);
-            elements.extend(
-                border
-                    .element(renderer, content, Point::default())
-                    .map(Element::Shader),
-            );
-        }
-        // Its shadow behind both.
-        if let Some(shadow) = state.windows.shadow_mut(id) {
-            let (around, radius) = around;
-            elements.extend(
-                shadow
-                    .element(renderer, around, radius, Point::default())
-                    .map(Element::Shader),
-            );
-        }
+        let drawing = (&mut elements, &mut blurred);
+        scene_window_elements(state, renderer, &frame, id, at, drawing);
     }
 
     if let Some(scene) = state.scenes.shown_on_mut(output) {
         elements.extend(outline_elements(renderer, scene));
     }
 
-    let below = state.layers(output, Side::Below);
     if let Some(from) = &layers_from {
+        let below = state.layers(output, Side::Below);
         let looks = &mut state.layers.looks;
         let drawing = (&mut elements, &mut blurred);
         layer_elements(from, renderer, scale, below, looks, drawing);
     }
+    add_blurs(state, renderer, &frame, &mut elements, blurred);
+    elements
+}
 
+struct Frame {
+    scale: Scale<f64>,
+    /// The whole output.
+    whole: Rectangle<i32, Physical>,
+    now: Instant,
+}
+
+fn x_elements<R>(
+    state: &Wayluck,
+    renderer: &mut R,
+    corner: Point<i32, Logical>,
+    scale: Scale<f64>,
+) -> Vec<Element<R>>
+where
+    R: Renderer + ImportAll + ImportMem + AsGles,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    // Where they put themselves, the last mapped on top.
+    let menus = state.x_menus_shown().rev();
+    let docks = state.x_placed.docks().rev();
+    (menus.chain(docks))
+        .filter_map(|w| Some((w, w.x11_surface()?.last_configure().loc - corner)))
+        .flat_map(|(w, at)| window_elements(renderer, w, at, scale, 0, None))
+        .collect()
+}
+
+fn scene_window_elements<R>(
+    state: &mut Wayluck,
+    renderer: &mut R,
+    frame: &Frame,
+    id: WindowId,
+    at: Point<i32, Logical>,
+    (elements, blurred): (&mut Vec<Element<R>>, &mut Vec<Blurred>),
+) where
+    R: Renderer + ImportAll + ImportMem + AsGles,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    let Some(window) = state.windows.get(id).cloned() else {
+        return;
+    };
+    let size = window.geometry().size;
+    let moving = state.windows.animated_at(id, frame.now);
+    let still = Rectangle::new(state.windows.drawn_from(id, at, size), size);
+    let content = moving.unwrap_or(still);
+    let radius = state.windows.border_mut(id).map_or(0, |b| b.radius);
+
+    let drawn = window_drawn(
+        state,
+        renderer,
+        frame,
+        (id, &window),
+        content,
+        moving.is_some(),
+    );
+    elements.extend(drawn);
+    let blur = state.windows.blur_mode(id);
+    if let Some(part) = blur_part(blur, &window, content.size, frame.scale) {
+        blurred.push(Blurred {
+            at: elements.len(),
+            whose: Whose::Window(id),
+            rect: content.to_physical_precise_round(frame.scale),
+            part,
+            radius: radius as f64 * frame.scale.x,
+        });
+    }
+    elements.extend(border_and_shadow(state, renderer, id, content, radius));
+}
+
+fn window_drawn<R>(
+    state: &mut Wayluck,
+    renderer: &mut R,
+    frame: &Frame,
+    (id, window): (WindowId, &Window),
+    content: Rectangle<i32, Logical>,
+    moving: bool,
+) -> Vec<Element<R>>
+where
+    R: Renderer + ImportAll + ImportMem + AsGles,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    let size = window.geometry().size;
+    let border = state.windows.border_mut(id);
+    let radius = border.as_ref().map_or(0, |b| b.radius);
+    let ids = border.map(|b| &mut b.clip_ids);
+    let drawn = window_elements(renderer, window, content.loc, frame.scale, radius, ids);
+    if !moving || size.w <= 0 || size.h <= 0 {
+        return drawn;
+    }
+    let Some(ids) = state.windows.animation_ids(id) else {
+        return drawn;
+    };
+    let origin = content.loc.to_physical_precise_round(frame.scale);
+    let by = Scale::from((
+        content.size.w as f64 / size.w as f64,
+        content.size.h as f64 / size.h as f64,
+    ));
+    Resized::many(
+        drawn,
+        (origin, by),
+        Point::default(),
+        frame.whole,
+        frame.scale,
+        ids,
+    )
+}
+
+fn blur_part(
+    mode: blur::Mode,
+    window: &Window,
+    drawn: Size<i32, Logical>,
+    scale: Scale<f64>,
+) -> Option<blur::Part> {
+    match mode {
+        blur::Mode::On => Some(blur::Part::Whole),
+        blur::Mode::Off => None,
+        // Where its client asks, stretched with it.
+        blur::Mode::Client => {
+            let rects = blur_region(window).filter(|r| !r.is_empty())?;
+            let size = window.geometry().size;
+            let by = (
+                drawn.w as f64 / size.w.max(1) as f64,
+                drawn.h as f64 / size.h.max(1) as f64,
+            );
+            let rects = (rects.into_iter())
+                .map(|r| r.to_f64().upscale(by).to_physical(scale).to_i32_round())
+                .collect();
+            Some(blur::Part::Only(rects))
+        }
+    }
+}
+
+fn border_and_shadow<R>(
+    state: &mut Wayluck,
+    renderer: &mut R,
+    id: WindowId,
+    content: Rectangle<i32, Logical>,
+    radius: u32,
+) -> Vec<Element<R>>
+where
+    R: Renderer + ImportAll + ImportMem + AsGles,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    let mut elements = Vec::new();
+    let mut around = (content, radius);
+    if let Some(border) = state.windows.border_mut(id) {
+        around = border.outer(content);
+        let element = border.element(renderer, content, Point::default());
+        elements.extend(element.map(Element::Shader));
+    }
+    if let Some(shadow) = state.windows.shadow_mut(id) {
+        let (around, radius) = around;
+        let element = shadow.element(renderer, around, radius, Point::default());
+        elements.extend(element.map(Element::Shader));
+    }
+    elements
+}
+
+fn add_blurs<R>(
+    state: &mut Wayluck,
+    renderer: &mut R,
+    frame: &Frame,
+    elements: &mut Vec<Element<R>>,
+    blurred: Vec<Blurred>,
+) where
+    R: Renderer + ImportAll + ImportMem + AsGles,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
     let strength = state.windows.blur;
     for b in blurred.into_iter().rev() {
         let behind = match &b.whose {
@@ -251,17 +339,15 @@ where
             &elements[b.at..],
             b.rect,
             b.part,
-            whole.size,
+            frame.whole.size,
             b.radius,
             strength,
-            scale,
+            frame.scale,
         );
         if let Some(blur) = blur {
             elements.insert(b.at, Element::Blur(blur));
         }
     }
-
-    elements
 }
 
 pub fn window_elements<R>(

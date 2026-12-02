@@ -1,5 +1,3 @@
-//! Blur behind windows: what's below one, blurred, drawn behind it.
-
 use super::{
     CLEAR,
     shaders::{AsGles, Shaders},
@@ -21,28 +19,20 @@ use smithay::{
     utils::{Buffer, Physical, Point, Rectangle, Scale, Size, Transform, user_data::UserDataMap},
 };
 
-/// Where a window is blurred behind.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Mode {
-    /// Where its client asks (ext-background-effect), if it does.
     #[default]
     Client,
-    /// Nowhere, whatever its client asks.
     Off,
-    /// Behind all of it.
     On,
 }
 
-/// What of a window is blurred behind: all of it, or the parts its client
-/// asked for (from its top left, in the output's pixels).
 #[derive(Clone, PartialEq, Debug)]
 pub enum Part {
     Whole,
     Only(Vec<Rectangle<i32, Physical>>),
 }
 
-/// How strongly: halved passes times, then doubled back as many, sampled
-/// offset pixels apart each time.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Strength {
     pub passes: u32,
@@ -50,13 +40,10 @@ pub struct Strength {
 }
 
 impl Strength {
-    /// None unless 1 to 8 passes and an offset above 0.
     pub fn new(passes: u32, offset: f32) -> Option<Self> {
         ((1..=8).contains(&passes) && offset > 0.0).then_some(Self { passes, offset })
     }
 
-    /// How far a pixel's blur reaches, in pixels: what's below a window is
-    /// captured that far around it, so its edges blur what's really there.
     pub fn reach(&self) -> i32 {
         (self.offset * (1 << (self.passes + 1)) as f32).ceil() as i32
     }
@@ -71,18 +58,13 @@ impl Default for Strength {
     }
 }
 
-/// The textures one window's blur goes through, kept from frame to frame:
-/// made again when its size or the strength changes.
 pub struct Passes {
     strength: Strength,
-    /// What's below, as captured (0), then halved by each pass down.
     down: Vec<GlesTexture>,
-    /// The capture blurred: as big as it.
     result: GlesTexture,
 }
 
 impl Passes {
-    /// For a capture size pixels big, blurred as strength says.
     pub fn new(
         gles: &mut GlesRenderer,
         size: Size<i32, Physical>,
@@ -103,19 +85,15 @@ impl Passes {
         })
     }
 
-    /// Whether these are for a capture size big, blurred as strength says.
     pub fn fits(&self, size: Size<i32, Physical>, strength: Strength) -> bool {
         let at = self.down[0].size();
         self.strength == strength && (at.w, at.h) == (size.w, size.h)
     }
 
-    /// Where what's below is captured.
     pub fn capture(&mut self) -> &mut GlesTexture {
         &mut self.down[0]
     }
 
-    /// The capture blurred into the result: halved each pass down, then
-    /// doubled back up.
     pub fn run(&mut self, gles: &mut GlesRenderer) -> Result<GlesTexture, GlesError> {
         let shaders = Shaders::get(gles).ok_or(GlesError::ShaderCompileError)?;
         let offset = self.strength.offset;
@@ -139,7 +117,6 @@ impl Passes {
     }
 }
 
-/// Draw from into the whole of to with program (one of blur's passes).
 fn pass(
     gles: &mut GlesRenderer,
     program: &GlesTexProgram,
@@ -178,15 +155,10 @@ fn pass(
     Ok(())
 }
 
-/// A window's blur, kept from frame to frame: what's below it is blurred
-/// again only when it changed.
 pub struct Behind {
     passes: Option<Passes>,
-    /// What of what's below was in the capture last time.
     tracker: Option<OutputDamageTracker>,
-    /// The last blur, and when it changed (for the damage tracker drawing it).
     blurred: Option<GlesTexture>,
-    /// What of the window it was drawn behind last time.
     part: Option<Part>,
     id: Id,
     commit: CommitCounter,
@@ -206,9 +178,6 @@ impl Default for Behind {
 }
 
 impl Behind {
-    /// Its element, behind part of the window at `window` (in the output's pixels,
-    /// output_size big; its corners rounded radius pixels), blurring below:
-    /// what's drawn under it, front to back. None if it can't be drawn.
     #[allow(clippy::too_many_arguments)]
     pub fn element<R, E>(
         &mut self,
@@ -226,51 +195,12 @@ impl Behind {
         R::TextureId: Texture,
         E: RenderElement<R>,
     {
-        // What's below it, and around it as far as the blur reaches (on the
-        // output: past it, there's nothing to blur).
-        let reach = strength.reach();
-        let around = Rectangle::new(
-            window.loc - Point::from((reach, reach)),
-            (window.size.w + 2 * reach, window.size.h + 2 * reach).into(),
-        );
-        let area = around.intersection(Rectangle::from_size(output_size))?;
-        let fits = (self.passes.as_ref()).is_some_and(|p| p.fits(area.size, strength));
-        let mut age = 1;
-        if !fits {
-            self.passes = Passes::new(renderer.gles(), area.size, strength)
-                .inspect_err(|e| tracing::warn!("can't blur: {e}"))
-                .ok();
-            self.tracker = Some(OutputDamageTracker::new(
-                area.size,
-                scale,
-                Transform::Normal,
-            ));
-            self.blurred = None;
-            age = 0;
-        }
-        let passes = self.passes.as_mut()?;
-        let tracker = self.tracker.as_mut()?;
-
-        // Captured as the output shows it, from the area's top left.
-        let below: Vec<_> = (below.iter())
-            .map(|e| {
-                RelocateRenderElement::from_element(e, area.loc.upscale(-1), Relocate::Relative)
-            })
-            .collect();
-        let changed = {
-            let mut framebuffer = renderer.bind(passes.capture()).ok()?;
-            let rendered = tracker.render_output(renderer, &mut framebuffer, age, &below, CLEAR);
-            match rendered {
-                Ok(result) => result.damage.is_some_and(|d| !d.is_empty()),
-                Err(e) => {
-                    tracing::warn!("can't capture what's below to blur: {e:?}");
-                    return None;
-                }
-            }
-        };
+        let area = around(window, output_size, strength)?;
+        let age = self.fit(renderer, area.size, strength, scale);
+        let changed = self.capture(renderer, below, area, age)?;
         if changed || self.blurred.is_none() {
-            let blurred = passes.run(renderer.gles());
-            self.blurred = blurred
+            let passes = self.passes.as_mut()?;
+            self.blurred = (passes.run(renderer.gles()))
                 .inspect_err(|e| tracing::warn!("can't blur: {e}"))
                 .ok();
             self.commit.increment();
@@ -291,10 +221,71 @@ impl Behind {
             program,
         })
     }
+
+    fn fit<R: AsGles>(
+        &mut self,
+        renderer: &mut R,
+        size: Size<i32, Physical>,
+        strength: Strength,
+        scale: Scale<f64>,
+    ) -> usize {
+        if (self.passes.as_ref()).is_some_and(|p| p.fits(size, strength)) {
+            return 1;
+        }
+        self.passes = Passes::new(renderer.gles(), size, strength)
+            .inspect_err(|e| tracing::warn!("can't blur: {e}"))
+            .ok();
+        self.tracker = Some(OutputDamageTracker::new(size, scale, Transform::Normal));
+        self.blurred = None;
+        0
+    }
+
+    fn capture<R, E>(
+        &mut self,
+        renderer: &mut R,
+        below: &[E],
+        area: Rectangle<i32, Physical>,
+        age: usize,
+    ) -> Option<bool>
+    where
+        R: AsGles,
+        R::TextureId: Texture,
+        E: RenderElement<R>,
+    {
+        let passes = self.passes.as_mut()?;
+        let tracker = self.tracker.as_mut()?;
+        // Captured as the output shows it, from the area's top left.
+        let below: Vec<_> = (below.iter())
+            .map(|e| {
+                RelocateRenderElement::from_element(e, area.loc.upscale(-1), Relocate::Relative)
+            })
+            .collect();
+        let mut framebuffer = renderer.bind(passes.capture()).ok()?;
+        let rendered = tracker.render_output(renderer, &mut framebuffer, age, &below, CLEAR);
+        match rendered {
+            Ok(result) => Some(result.damage.is_some_and(|d| !d.is_empty())),
+            Err(e) => {
+                tracing::warn!("can't capture what's below to blur: {e:?}");
+                None
+            }
+        }
+    }
 }
 
-/// window's part of area (both in the output's pixels), in a texture
-/// captured from area.
+fn around(
+    window: Rectangle<i32, Physical>,
+    output_size: Size<i32, Physical>,
+    strength: Strength,
+) -> Option<Rectangle<i32, Physical>> {
+    let reach = strength.reach();
+    let around = Rectangle::new(
+        window.loc - Point::from((reach, reach)),
+        (window.size.w + 2 * reach, window.size.h + 2 * reach).into(),
+    );
+    // Past the output, there's nothing to blur.
+    around.intersection(Rectangle::from_size(output_size))
+}
+
 fn window_in(
     area: Rectangle<i32, Physical>,
     window: Rectangle<i32, Physical>,
@@ -304,21 +295,14 @@ fn window_in(
     Rectangle::new((at.x as f64, at.y as f64).into(), (w, h).into())
 }
 
-/// What's below a window, blurred, drawn behind it (inside its rounded
-/// corners).
 pub struct BlurElement {
     id: Id,
     commit: CommitCounter,
     texture: GlesTexture,
-    /// Where it's drawn: the window, in the output's pixels.
     area: Rectangle<i32, Physical>,
-    /// The part of the texture drawn there.
     src: Rectangle<f64, Buffer>,
-    /// What of the window it's drawn behind.
     part: Part,
-    /// How round the window's corners are, in the output's pixels.
     radius: f64,
-    /// The clip shader: cuts off its corners.
     program: GlesTexProgram,
 }
 

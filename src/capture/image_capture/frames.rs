@@ -1,6 +1,3 @@
-//! Frames: copying what a source shows into a session's buffer, once
-//! something in it changed.
-
 use super::{FrameData, Source, Waiting, sessions::send_constraints};
 use crate::{
     Wayluck,
@@ -33,12 +30,10 @@ use smithay::{
 };
 use std::time::{Duration, Instant};
 
-/// How long a frame waits for something to change before it's copied
-/// anyway: something still is captured at least this often.
+/// How long a frame waits for something to change before it's copied anyway
 const STILL_FRAME: Duration = Duration::from_millis(250);
 
 impl Wayluck {
-    /// Is a frame of output waiting (for step 3's capture_stopped)?
     pub fn image_frames_waiting(&self, output: &Output) -> bool {
         let source = Source::Output(output.clone());
         (self.image_capture.frames.iter()).any(|w| {
@@ -48,8 +43,6 @@ impl Wayluck {
     }
 }
 
-/// After a frame was drawn: copy the frames that are due. A session's
-/// first, at once; a later one if its source changed since.
 pub fn capture_frames<R>(state: &mut Wayluck, renderer: &mut R)
 where
     R: Renderer
@@ -63,85 +56,98 @@ where
     R::Error: 'static,
 {
     let waiting = std::mem::take(&mut state.image_capture.frames);
-    let mut later = Vec::new();
-    for w in waiting {
-        let Some(at) = (state.image_capture.sessions.iter()).position(|s| s.resource == w.session)
-        else {
-            w.frame.failed(FailureReason::Stopped);
-            continue;
-        };
-        let source = state.image_capture.sessions[at].source.clone();
-        let Some(size) = state.source_size(&source) else {
-            state.stop_capture_sessions(&source);
-            w.frame.failed(FailureReason::Stopped);
-            continue;
-        };
-        // Its size changed (a window resized): the client hears the new
-        // one, and makes a new buffer for its next frame.
-        let session = &mut state.image_capture.sessions[at];
-        if size != session.size {
-            session.size = size;
-            session.damage = OutputDamageTracker::new(size, 1.0, Transform::Normal);
-            session.copied = false;
-            send_constraints(&session.resource, size, state.image_capture.dmabuf.as_ref());
-            w.frame.failed(FailureReason::BufferConstraints);
-            continue;
-        }
-        let cursors = session.cursors;
-        let (elements, scale) = source_elements(state, &source, renderer, cursors);
-        let session = &mut state.image_capture.sessions[at];
-        let damage = session.damage.damage_output(1, &elements).ok();
-        let damage: Vec<Rectangle<i32, Physical>> =
-            damage.and_then(|(d, _)| d.cloned()).unwrap_or_default();
-        // Nothing new yet: it waits for a change, but not for long. A
-        // capturer may have dropped the last frames (screen sharing does,
-        // while its stream starts): it gets what's there, as it is.
-        if session.copied && damage.is_empty() && w.asked.elapsed() < STILL_FRAME {
-            later.push(w);
-            continue;
-        }
-        let first = !session.copied;
-        let drawn: Vec<_> = elements.iter().collect();
-        let all = Rectangle::from_size(size);
-        match screencopy::copy_into(renderer, size, scale, &drawn, all, &w.buffer) {
-            Ok(()) => {
-                let session = &mut state.image_capture.sessions[at];
-                session.copied = true;
-                w.frame.transform(WlTransform::Normal);
-                let damage = if first { vec![all] } else { damage };
-                for d in damage {
-                    w.frame.damage(d.loc.x, d.loc.y, d.size.w, d.size.h);
-                }
-                let now = Duration::from(Clock::<Monotonic>::new().now());
-                let secs = now.as_secs();
-                w.frame
-                    .presentation_time((secs >> 32) as u32, secs as u32, now.subsec_nanos());
-                w.frame.ready();
-            }
-            Err(e) => {
-                tracing::warn!("image capture: {e}");
-                w.frame.failed(FailureReason::Unknown);
-            }
-        }
-    }
-    // Drawn again when the first of those waiting has waited long enough.
-    let oldest = later.iter().map(|w| w.asked).min();
-    if let Some(oldest) = oldest
-        && state.image_capture.nudge.is_none()
-    {
-        let timer = Timer::from_duration(STILL_FRAME.saturating_sub(oldest.elapsed()));
-        let nudge = state.loop_handle.insert_source(timer, |_, _, state| {
-            state.image_capture.nudge = None;
-            state.queue_redraw();
-            TimeoutAction::Drop
-        });
-        state.image_capture.nudge = nudge.ok();
-    }
+    let later: Vec<_> = (waiting.into_iter())
+        .filter_map(|w| capture_frame(state, renderer, w))
+        .collect();
+    nudge(state, &later);
     state.image_capture.frames.extend(later);
 }
 
-/// What a source shows, and at what scale: an output as it's drawn (the
-/// cursor only if asked for); a window alone, from its corner.
+fn capture_frame<R>(state: &mut Wayluck, renderer: &mut R, w: Waiting) -> Option<Waiting>
+where
+    R: Renderer
+        + ImportAll
+        + ImportMem
+        + Offscreen<GlesRenderbuffer>
+        + ExportMem
+        + Bind<Dmabuf>
+        + AsGles,
+    R::TextureId: Clone + Texture + Send + 'static,
+    R::Error: 'static,
+{
+    let sessions = &state.image_capture.sessions;
+    let Some(at) = sessions.iter().position(|s| s.resource == w.session) else {
+        w.frame.failed(FailureReason::Stopped);
+        return None;
+    };
+    let source = sessions[at].source.clone();
+    let Some(size) = state.source_size(&source) else {
+        state.stop_capture_sessions(&source);
+        w.frame.failed(FailureReason::Stopped);
+        return None;
+    };
+    let session = &mut state.image_capture.sessions[at];
+    if size != session.size {
+        session.size = size;
+        session.damage = OutputDamageTracker::new(size, 1.0, Transform::Normal);
+        session.copied = false;
+        send_constraints(&session.resource, size, state.image_capture.dmabuf.as_ref());
+        w.frame.failed(FailureReason::BufferConstraints);
+        return None;
+    }
+    let cursors = session.cursors;
+    let (elements, scale) = source_elements(state, &source, renderer, cursors);
+    let session = &mut state.image_capture.sessions[at];
+    let damage = session.damage.damage_output(1, &elements).ok();
+    let damage: Vec<Rectangle<i32, Physical>> =
+        damage.and_then(|(d, _)| d.cloned()).unwrap_or_default();
+    // Nothing new yet; it waits for a change
+    if session.copied && damage.is_empty() && w.asked.elapsed() < STILL_FRAME {
+        return Some(w);
+    }
+    let all = Rectangle::from_size(size);
+    let damage = if session.copied { damage } else { vec![all] };
+    let drawn: Vec<_> = elements.iter().collect();
+    match screencopy::copy_into(renderer, size, scale, &drawn, all, &w.buffer) {
+        Ok(()) => {
+            state.image_capture.sessions[at].copied = true;
+            ready(&w.frame, &damage);
+        }
+        Err(e) => {
+            tracing::warn!("image capture: {e}");
+            w.frame.failed(FailureReason::Unknown);
+        }
+    }
+    None
+}
+
+fn ready(frame: &ExtImageCopyCaptureFrameV1, damage: &[Rectangle<i32, Physical>]) {
+    frame.transform(WlTransform::Normal);
+    for d in damage {
+        frame.damage(d.loc.x, d.loc.y, d.size.w, d.size.h);
+    }
+    let now = Duration::from(Clock::<Monotonic>::new().now());
+    let secs = now.as_secs();
+    frame.presentation_time((secs >> 32) as u32, secs as u32, now.subsec_nanos());
+    frame.ready();
+}
+
+fn nudge(state: &mut Wayluck, later: &[Waiting]) {
+    let Some(oldest) = later.iter().map(|w| w.asked).min() else {
+        return;
+    };
+    if state.image_capture.nudge.is_some() {
+        return;
+    }
+    let timer = Timer::from_duration(STILL_FRAME.saturating_sub(oldest.elapsed()));
+    let nudge = state.loop_handle.insert_source(timer, |_, _, state| {
+        state.image_capture.nudge = None;
+        state.queue_redraw();
+        TimeoutAction::Drop
+    });
+    state.image_capture.nudge = nudge.ok();
+}
+
 fn source_elements<R>(
     state: &mut Wayluck,
     source: &Source,
@@ -173,7 +179,6 @@ where
     }
 }
 
-// ---- sources ----
 impl Dispatch<ExtImageCopyCaptureFrameV1, FrameData> for Wayluck {
     fn request(
         state: &mut Self,
@@ -198,8 +203,7 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, FrameData> for Wayluck {
                 width,
                 height,
             } => {
-                // Every frame is copied whole, so the client's damage is
-                // only checked.
+                // Every frame is copied whole, so the client's damage is only checked.
                 if x < 0 || y < 0 || width <= 0 || height <= 0 {
                     frame.post_error(Error::InvalidBufferDamage, "invalid damage");
                 }
@@ -231,9 +235,6 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, FrameData> for Wayluck {
                 if let Source::Output(output) = &source {
                     state.capture_activity(output);
                 }
-                // A frame is drawn to see: anything that changed since the
-                // last copy (while none was waiting) is in this one. If
-                // nothing did, it waits for something to (capture_frames).
                 state.queue_redraw();
             }
             _ => {}

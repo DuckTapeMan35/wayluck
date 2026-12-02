@@ -14,23 +14,19 @@ use smithay::{
     utils::Rectangle,
 };
 
-/// Every taskbar's view of the windows.
 #[derive(Default)]
 pub struct Taskbars {
     bound: Vec<Bound>,
 }
 
-/// One taskbar's view: what it's been told.
 struct Bound {
     manager: ZwlrForeignToplevelManagerV1,
     windows: Vec<Told>,
 }
 
-/// A window, and what the taskbar was last told of it.
 struct Told {
     id: WindowId,
     handle: ZwlrForeignToplevelHandleV1,
-    /// Told nothing yet: told everything.
     fresh: bool,
     names: windows::Names,
     states: Vec<State>,
@@ -38,13 +34,70 @@ struct Told {
     parent: Option<WindowId>,
 }
 
+impl Told {
+    fn tell_names(&mut self, names: windows::Names) -> bool {
+        let mut told = false;
+        if self.fresh || self.names.0 != names.0 {
+            self.handle.title(names.0.clone().unwrap_or_default());
+            told = true;
+        }
+        if self.fresh || self.names.1 != names.1 {
+            self.handle.app_id(names.1.clone().unwrap_or_default());
+            told = true;
+        }
+        self.names = names;
+        told
+    }
+
+    fn tell_outputs(&mut self, outputs: Vec<WlOutput>) -> bool {
+        let mut told = false;
+        for output in outputs.iter().filter(|o| !self.outputs.contains(o)) {
+            self.handle.output_enter(output);
+            told = true;
+        }
+        for output in self.outputs.iter().filter(|o| !outputs.contains(o)) {
+            if output.is_alive() {
+                self.handle.output_leave(output);
+                told = true;
+            }
+        }
+        self.outputs = outputs;
+        told
+    }
+
+    fn tell_states(&mut self, states: Vec<State>) -> bool {
+        if !self.fresh && self.states == states {
+            return false;
+        }
+        let bytes = (states.iter())
+            .flat_map(|s| u32::from(*s).to_ne_bytes())
+            .collect();
+        self.handle.state(bytes);
+        self.states = states;
+        true
+    }
+
+    fn tell_parent(
+        &mut self,
+        parent: Option<WindowId>,
+        handles: &[(WindowId, ZwlrForeignToplevelHandleV1)],
+    ) -> bool {
+        // Since version 3.
+        let told = self.handle.version() >= 3 && (self.fresh || self.parent != parent);
+        if told {
+            let handle = parent.and_then(|p| handles.iter().find(|(id, _)| *id == p));
+            self.handle.parent(handle.map(|(_, h)| h));
+        }
+        self.parent = parent;
+        told
+    }
+}
+
 impl Wayluck {
     pub fn taskbars_global(dh: &DisplayHandle) {
         dh.create_global::<Wayluck, ZwlrForeignToplevelManagerV1, _>(3, ());
     }
 
-    /// Windows, or what's shown of them, may have changed: every taskbar
-    /// hears what's new.
     pub fn taskbars_changed(&mut self) {
         let mut bound = std::mem::take(&mut self.taskbars.bound);
         for b in &mut bound {
@@ -58,30 +111,11 @@ impl Wayluck {
             return;
         };
         let listed: Vec<WindowId> = self.listed().collect();
-        // Every window's handle first: a parent's may be needed for another.
         for &id in &listed {
-            if b.windows.iter().any(|t| t.id == id) {
-                continue;
+            if !b.windows.iter().any(|t| t.id == id) {
+                b.windows
+                    .extend(self.taskbar_handle(&b.manager, &client, id));
             }
-            let version = b.manager.version();
-            let made = client.create_resource::<ZwlrForeignToplevelHandleV1, WindowId, Wayluck>(
-                &self.display_handle,
-                version,
-                id,
-            );
-            let Ok(handle) = made else {
-                continue;
-            };
-            b.manager.toplevel(&handle);
-            b.windows.push(Told {
-                id,
-                handle,
-                fresh: true,
-                names: (None, None),
-                states: Vec::new(),
-                outputs: Vec::new(),
-                parent: None,
-            });
         }
         let handles: Vec<(WindowId, ZwlrForeignToplevelHandleV1)> = (b.windows.iter())
             .map(|t| (t.id, t.handle.clone()))
@@ -90,51 +124,17 @@ impl Wayluck {
             let Some(window) = self.windows.get(t.id) else {
                 continue;
             };
-            let mut told = false;
-            let names = windows::names(window);
-            if t.fresh || t.names.0 != names.0 {
-                t.handle.title(names.0.clone().unwrap_or_default());
-                told = true;
-            }
-            if t.fresh || t.names.1 != names.1 {
-                t.handle.app_id(names.1.clone().unwrap_or_default());
-                told = true;
-            }
-            t.names = names;
-            let outputs: Vec<WlOutput> = (self.outputs_of(t.id).iter())
+            let outputs = (self.outputs_of(t.id).iter())
                 .flat_map(|o| o.client_outputs(&client))
                 .collect();
-            for output in outputs.iter().filter(|o| !t.outputs.contains(o)) {
-                t.handle.output_enter(output);
-                told = true;
-            }
-            for output in t.outputs.iter().filter(|o| !outputs.contains(o)) {
-                if output.is_alive() {
-                    t.handle.output_leave(output);
-                    told = true;
-                }
-            }
-            t.outputs = outputs;
-            let states = self.taskbar_states(t.id, t.handle.version());
-            if t.fresh || t.states != states {
-                let bytes = states
-                    .iter()
-                    .flat_map(|s| u32::from(*s).to_ne_bytes())
-                    .collect();
-                t.handle.state(bytes);
-                t.states = states;
-                told = true;
-            }
-            let parent = self.windows.parent(t.id);
-            // Since version 3.
-            if t.handle.version() >= 3 && (t.fresh || t.parent != parent) {
-                let handle = parent.and_then(|p| handles.iter().find(|(id, _)| *id == p));
-                t.handle.parent(handle.map(|(_, h)| h));
-                told = true;
-            }
-            t.parent = parent;
+            let told = [
+                t.tell_names(windows::names(window)),
+                t.tell_outputs(outputs),
+                t.tell_states(self.taskbar_states(t.id, t.handle.version())),
+                t.tell_parent(self.windows.parent(t.id), &handles),
+            ];
             t.fresh = false;
-            if told {
+            if told.contains(&true) {
                 t.handle.done();
             }
         }
@@ -148,7 +148,31 @@ impl Wayluck {
         });
     }
 
-    /// What a taskbar is told window id is.
+    fn taskbar_handle(
+        &self,
+        manager: &ZwlrForeignToplevelManagerV1,
+        client: &Client,
+        id: WindowId,
+    ) -> Option<Told> {
+        let handle = client
+            .create_resource::<ZwlrForeignToplevelHandleV1, WindowId, Wayluck>(
+                &self.display_handle,
+                manager.version(),
+                id,
+            )
+            .ok()?;
+        manager.toplevel(&handle);
+        Some(Told {
+            id,
+            handle,
+            fresh: true,
+            names: (None, None),
+            states: Vec::new(),
+            outputs: Vec::new(),
+            parent: None,
+        })
+    }
+
     fn taskbar_states(&self, id: WindowId, version: u32) -> Vec<State> {
         let mut states = Vec::new();
         if self.windows.focused == Some(id) {
@@ -165,7 +189,6 @@ impl Wayluck {
         states
     }
 
-    /// Does window id cover all its output leaves windows?
     fn covers_usable(&self, id: WindowId) -> bool {
         let Some(window) = self.windows.get(id) else {
             return false;
@@ -184,8 +207,6 @@ impl Wayluck {
         usable.is_some_and(|usable| rect.contains_rect(usable))
     }
 
-    /// The monitors window id is shown on: where it's placed now (not as of
-    /// the last frame drawn).
     fn outputs_of(&self, id: WindowId) -> Vec<Output> {
         let window = self.windows.get(id);
         let Some(rect) = window.and_then(|w| self.space.element_geometry(w)) else {
@@ -204,7 +225,6 @@ impl Wayluck {
 }
 
 impl GlobalDispatch<ZwlrForeignToplevelManagerV1, ()> for Wayluck {
-    /// A new taskbar: told of every window at once.
     fn bind(
         state: &mut Self,
         _dh: &DisplayHandle,

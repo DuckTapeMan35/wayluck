@@ -107,7 +107,7 @@ impl Dispatch<WayluckWmLayerV1, LayerId> for Wayluck {
             ),
             Request::Blur { transaction, blur } => (transaction, LookChange::Blur(mode_of(blur))),
         };
-        add(&transaction, *id, Change::Layer(*id, look));
+        add(&transaction, Change::Layer(*id, look));
     }
 
     fn destroyed(state: &mut Self, _client: ClientId, object: &WayluckWmLayerV1, id: &LayerId) {

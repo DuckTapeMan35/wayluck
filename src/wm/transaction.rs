@@ -5,15 +5,13 @@ use super::protocol::{
 };
 use crate::{
     Wayluck,
-    entities::Entity,
     render::{blur::Mode, shadow::Spec},
-    windows::{Change, Curve, Setting, Spring},
+    windows::{Change, Curve, Setting, Spring, WindowChange},
 };
 use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, Resource, WEnum,
 };
 use std::{
-    collections::HashSet,
     sync::{Mutex, MutexGuard},
     time::Duration,
 };
@@ -26,7 +24,7 @@ pub struct Transaction {
 #[derive(Default)]
 struct Pending {
     changes: Vec<Change>,
-    changed: HashSet<Entity>,
+    instant: bool,
     committed: bool,
 }
 
@@ -52,12 +50,11 @@ impl Transaction {
     }
 }
 
-pub(super) fn add(transaction: &WayluckWmTransactionV1, object: impl Into<Entity>, change: Change) {
+pub(super) fn add(transaction: &WayluckWmTransactionV1, change: Change) {
     let pending = transaction
         .data::<Transaction>()
         .and_then(|t| t.open(transaction));
     if let Some(mut pending) = pending {
-        pending.changed.insert(object.into());
         pending.changes.push(change);
     }
 }
@@ -76,7 +73,7 @@ impl Dispatch<WayluckWmTransactionV1, Transaction> for Wayluck {
             wayluck_wm_transaction_v1::Request::Destroy => {}
             wayluck_wm_transaction_v1::Request::Instant => {
                 if let Some(mut pending) = data.open(transaction) {
-                    pending.changes.push(Change::Instant(None));
+                    pending.instant = true;
                 }
             }
             wayluck_wm_transaction_v1::Request::Commit => commit(state, transaction, data),
@@ -89,11 +86,23 @@ fn commit(state: &mut Wayluck, transaction: &WayluckWmTransactionV1, data: &Tran
         return;
     };
     pending.committed = true;
-    let changes = std::mem::take(&mut pending.changes);
-    let changed = std::mem::take(&mut pending.changed);
+    let mut changes = std::mem::take(&mut pending.changes);
+    if pending.instant {
+        let placed: Vec<_> = (changes.iter())
+            .filter_map(|c| match c {
+                Change::Window(id, WindowChange::Place(..)) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        changes.extend(
+            placed
+                .into_iter()
+                .map(|id| Change::Window(id, WindowChange::Instant)),
+        );
+    }
     drop(pending);
     let result = if state.wm.manager.as_ref() == Some(&data.manager) {
-        state.apply(changes, changed, transaction.clone())
+        state.apply(changes, transaction.clone())
     } else {
         Err("not from the window manager")
     };

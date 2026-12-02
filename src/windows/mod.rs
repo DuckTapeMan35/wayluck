@@ -10,7 +10,9 @@ mod xdg_shell;
 
 use crate::Wayluck;
 pub use animation::{Curve, Setting, Spring};
-pub use apply::Change;
+pub use apply::{
+    Change, EffectsChange, ManagerChange, OutputChange, SceneChange, SeatChange, WindowChange,
+};
 pub use atomic::Pending;
 pub use list::ToplevelList;
 use smithay::{
@@ -23,7 +25,6 @@ use smithay::{
 pub use taskbars::Taskbars;
 pub use xdg_shell::handle_commit;
 
-/// What kind of window one is, whoever its client is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Normal,
@@ -35,7 +36,6 @@ pub enum Kind {
     Toolbar,
 }
 
-/// A window's title and app id, as far as its client has said.
 pub type Names = (Option<String>, Option<String>);
 
 /// What a client called its window: an X window's title, and its class
@@ -51,7 +51,6 @@ pub fn names(window: &Window) -> Names {
     }
 }
 
-/// What a Wayland client called its window.
 pub fn toplevel_names(toplevel: &ToplevelSurface) -> Names {
     with_states(toplevel.wl_surface(), |states| {
         let data = states

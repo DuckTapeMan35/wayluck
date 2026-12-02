@@ -57,7 +57,7 @@ impl Dispatch<WayluckWmWorkspaceV1, WorkspaceId> for Wayluck {
                 (transaction, WorkspaceChange::State(state_of(state)))
             }
         };
-        add(&transaction, *id, Change::Workspace(*id, change));
+        add(&transaction, Change::Workspace(*id, change));
     }
 
     /// It's no longer listed; windows on it are on none.

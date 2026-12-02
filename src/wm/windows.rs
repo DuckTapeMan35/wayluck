@@ -7,7 +7,7 @@ use super::{
 use crate::{
     Wayluck,
     entities::{WindowId, WorkspaceId},
-    windows::{self, Change, Kind},
+    windows::{self, Change, Kind, WindowChange},
 };
 use smithay::{
     reexports::{
@@ -335,10 +335,10 @@ impl Dispatch<WayluckWmWindowV1, WindowId> for Wayluck {
                 height,
             } => {
                 let rect = Rectangle::new((x, y).into(), (width, height).into());
-                (transaction, Change::Place(scene_of(&scene), id, rect))
+                (transaction, WindowChange::Place(scene_of(&scene), rect))
             }
-            Request::Hide { transaction } => (transaction, Change::Hide(id)),
-            Request::Close { transaction } => (transaction, Change::Close(id)),
+            Request::Hide { transaction } => (transaction, WindowChange::Hide),
+            Request::Close { transaction } => (transaction, WindowChange::Close),
             Request::Border {
                 transaction,
                 width,
@@ -349,7 +349,7 @@ impl Dispatch<WayluckWmWindowV1, WindowId> for Wayluck {
                 radius,
             } => {
                 let colors = [top, right, bottom, left];
-                (transaction, Change::Border(id, width, colors, radius))
+                (transaction, WindowChange::Border(width, colors, radius))
             }
             Request::Shadow {
                 transaction,
@@ -360,26 +360,26 @@ impl Dispatch<WayluckWmWindowV1, WindowId> for Wayluck {
                 color,
             } => (
                 transaction,
-                Change::Shadow(id, spec(blur, spread, x, y, color)),
+                WindowChange::Shadow(spec(blur, spread, x, y, color)),
             ),
-            Request::Blur { transaction, blur } => (transaction, Change::Blur(id, mode_of(blur))),
+            Request::Blur { transaction, blur } => (transaction, WindowChange::Blur(mode_of(blur))),
             Request::Tiled { transaction, edges } => {
                 let edges = match edges {
                     WEnum::Value(e) => e.bits(),
                     WEnum::Unknown(bits) => bits,
                 };
-                (transaction, Change::Tiled(id, edges))
+                (transaction, WindowChange::Tiled(edges))
             }
             Request::Fullscreen {
                 transaction,
                 fullscreen,
-            } => (transaction, Change::Fullscreen(id, fullscreen != 0)),
+            } => (transaction, WindowChange::Fullscreen(fullscreen != 0)),
             Request::Workspace {
                 transaction,
                 workspace,
             } => {
                 let workspace = workspace.as_ref().map(workspace_of);
-                (transaction, Change::WindowWorkspace(id, workspace))
+                (transaction, WindowChange::Workspace(workspace))
             }
             Request::Curve {
                 transaction,
@@ -389,7 +389,7 @@ impl Dispatch<WayluckWmWindowV1, WindowId> for Wayluck {
                 let Some(setting) = curve_setting(&transaction, duration, &curve) else {
                     return;
                 };
-                (transaction, Change::Animation(Some(id), Some(setting)))
+                (transaction, WindowChange::Animation(Some(setting)))
             }
             Request::Spring {
                 transaction,
@@ -399,12 +399,12 @@ impl Dispatch<WayluckWmWindowV1, WindowId> for Wayluck {
                 let Some(setting) = spring(&transaction, stiffness, damping) else {
                     return;
                 };
-                (transaction, Change::Animation(Some(id), Some(setting)))
+                (transaction, WindowChange::Animation(Some(setting)))
             }
             Request::DefaultAnimation { transaction } => {
-                (transaction, Change::Animation(Some(id), None))
+                (transaction, WindowChange::Animation(None))
             }
-            Request::Instant { transaction } => (transaction, Change::Instant(Some(id))),
+            Request::Instant { transaction } => (transaction, WindowChange::Instant),
             Request::StartFrom {
                 transaction,
                 x,
@@ -413,10 +413,10 @@ impl Dispatch<WayluckWmWindowV1, WindowId> for Wayluck {
                 height,
             } => {
                 let from = Rectangle::new((x, y).into(), (width, height).into());
-                (transaction, Change::StartFrom(id, from))
+                (transaction, WindowChange::StartFrom(from))
             }
         };
-        add(&transaction, id, change);
+        add(&transaction, Change::Window(id, change));
     }
 
     fn destroyed(
