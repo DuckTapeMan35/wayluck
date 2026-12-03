@@ -36,6 +36,7 @@
           cargoLock.lockFile = ./Cargo.lock;
           nativeBuildInputs = with pkgs; [
             pkg-config
+            rustPlatform.bindgenHook
             makeWrapper
           ];
           cargoLock.outputHashes = {
@@ -49,6 +50,7 @@
             libdrm
             libgbm # buffers the monitor can show (from mesa)
             libinput
+            pipewire
           ];
           meta.mainProgram = "wayluck";
           postFixup = ''
@@ -75,11 +77,13 @@
             wayland-utils
             # The tests (cargo test --features test-harness): Xwayland for
             # every session; Xvfb (in xorg-server) and xdotool for
-            # tests/attackers.rs.
+            # tests/attackers.rs; dbus-daemon for tests/x_screen.rs.
             xwayland
             xorg-server
             xdotool
+            dbus
           ];
+          nativeBuildInputs = [ pkgs.rustPlatform.bindgenHook ];
           buildInputs = with pkgs; [
             libxkbcommon
             wayland
@@ -88,6 +92,7 @@
             libdrm
             libgbm # buffers the monitor can show (from mesa)
             libinput
+            pipewire
           ];
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (runtimeLibs pkgs);
         };

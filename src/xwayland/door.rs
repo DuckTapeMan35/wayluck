@@ -1,4 +1,7 @@
-use super::requests::{Heard, Known, Requests, u16_at};
+use super::{
+    requests::{Heard, Known, Requests, u16_at},
+    stand_in::StandIn,
+};
 use crate::Wayluck;
 use rustix::net::{
     RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
@@ -43,53 +46,40 @@ const COOKIE_NAME: &[u8] = b"MIT-MAGIC-COOKIE-1";
 /// How long Xwayland runs with no X program connected, by default.
 const IDLE: Duration = Duration::from_secs(10);
 
-/// What lets the door in.
 #[derive(Clone, Copy)]
 struct Key {
     cookie: [u8; 16],
 }
 
-/// What comes back to wayluck from the door's threads.
 enum Said {
-    /// What the door knows of Xwayland, looked up (None: it couldn't be; programs pass through unread).
     Ready(Option<Known>),
-    /// What a program's requests told.
     Heard(Heard),
-    /// A program passed through has gone.
     Left,
 }
 
 /// The display, and who's waiting at it.
 pub struct Door {
     number: u32,
-    /// Programs that came before Xwayland was ready.
     waiting: Vec<UnixStream>,
-    /// Xwayland's own display, once it's ready.
     xwayland: Option<u32>,
-    /// Programs go in (Xwayland's ready, what's known of it looked up).
     open: bool,
     known: Option<Known>,
-    /// Xwayland is starting (or ready): it's started once.
     started: bool,
-    /// Programs passed through and still connected.
     programs: usize,
     idle_after: Duration,
     idle: Option<RegistrationToken>,
-    /// Back to wayluck.
     said: Sender<Said>,
-    /// None: Xwayland lets anyone in (no file for its cookie could be
-    /// made).
     key: Option<Key>,
-    /// The file in memory Xwayland reads the key from, until it's ready:
-    /// then only Xwayland has it (it reads it when the first program
-    /// comes, and again if it changes; it mustn't).
     authority: Option<OwnedFd>,
-    /// Held while the display is wayluck's: the lock file, and the socket's.
     _lock: Lock,
 }
 
-/// How to reach Xwayland as the door does (its display, the door's key),
-/// from any thread.
+struct Reader {
+    requests: Requests,
+    said: Sender<Said>,
+    stand_in: StandIn,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Way {
     xwayland: u32,
@@ -97,8 +87,6 @@ pub(super) struct Way {
 }
 
 impl Wayluck {
-    /// Open wayluck's X display (the first one free), for programs started
-    /// from now on (DISPLAY, session_env). Xwayland starts when one connects.
     pub fn open_x_door(&mut self, handle: &LoopHandle<'static, Wayluck>) {
         let opened = (0..DISPLAYS).find_map(|n| {
             let claimed = claim(n)?;
@@ -159,14 +147,10 @@ impl Wayluck {
         });
     }
 
-    /// The file in memory Xwayland reads the door's key from, if there's
-    /// one (until Xwayland's ready).
     pub(super) fn x_authority(&self) -> Option<BorrowedFd<'_>> {
         Some(self.x_door.as_ref()?.authority.as_ref()?.as_fd())
     }
 
-    /// An X program connected: passed through to Xwayland, once it's ready
-    /// (started now, if it isn't yet).
     fn x_knock(&mut self, stream: UnixStream) {
         let Some(door) = &mut self.x_door else {
             return;
@@ -189,8 +173,6 @@ impl Wayluck {
         }
     }
 
-    /// Xwayland didn't start: those waiting are turned away (their
-    /// connections closed), and the next to come tries again.
     pub(super) fn x_door_turn_away(&mut self) {
         if let Some(door) = &mut self.x_door {
             door.waiting.clear();
@@ -199,10 +181,6 @@ impl Wayluck {
         }
     }
 
-    /// Xwayland is ready, on its own display: the file with the key is
-    /// its alone from now on; what the door needs to know of it is looked
-    /// up (on a thread of its own: Xwayland may be waiting on wayluck),
-    /// and then those waiting go in.
     pub(super) fn x_door_open(&mut self, xwayland: u32) {
         let Some(door) = &mut self.x_door else {
             return;
@@ -223,8 +201,6 @@ impl Wayluck {
         }
     }
 
-    /// What the door needs to know is looked up: it's open, and those
-    /// waiting go in.
     fn x_door_ready(&mut self, known: Option<Known>) {
         let Some(door) = &mut self.x_door else {
             return;
@@ -314,7 +290,6 @@ impl Wayluck {
     }
 }
 
-/// X disconnects the client whose window says it's the window manager.
 fn let_wm_go(way: Way) -> Option<()> {
     let conn = way.connect()?;
     let root = conn.setup().roots.first()?.root;
@@ -327,8 +302,6 @@ fn let_wm_go(way: Way) -> Option<()> {
     conn.kill_client(wm).ok()?.check().ok()
 }
 
-/// Xwayland's numbers for the atoms wayluck reads requests for, and for
-/// the extensions whose requests it turns down.
 fn known(way: Way) -> Option<Known> {
     let conn = way.connect()?;
     let atom = |name: &str| {
@@ -339,17 +312,19 @@ fn known(way: Way) -> Option<Known> {
             .ok()?;
         Some(reply.atom)
     };
-    let security = conn.query_extension(b"SECURITY").ok()?.reply().ok()?;
+    let extension = |name: &[u8]| {
+        let reply = conn.query_extension(name).ok()?.reply().ok()?;
+        Some(reply.present.then_some(reply.major_opcode))
+    };
     Some(Known {
+        root: conn.setup().roots.first()?.root,
         strut: atom("_NET_WM_STRUT")?,
         strut_partial: atom("_NET_WM_STRUT_PARTIAL")?,
-        security: security.present.then_some(security.major_opcode),
+        security: extension(b"SECURITY")?,
+        shm: extension(b"MIT-SHM")?,
     })
 }
 
-/// An X program's connection, joined to one of its own to Xwayland, with
-/// the door's key. What it sends is read on the way, if what the door
-/// needs to know of Xwayland is known.
 fn pass_through(
     program: UnixStream,
     xwayland: u32,
@@ -381,7 +356,11 @@ fn pass_through(
                     let _ = said.send(Said::Left);
                     return;
                 };
-                let reader = known.map(|known| (Requests::new(known, little), said.clone()));
+                let reader = known.map(|known| Reader {
+                    requests: Requests::new(known, little),
+                    said: said.clone(),
+                    stand_in: StandIn::new(Way { xwayland, key }),
+                });
                 carry(program, server, reader);
                 let _ = said.send(Said::Left);
             }),
@@ -404,11 +383,7 @@ fn pass_through(
     }
 }
 
-/// Everything from comes with, bytes and file descriptors, to to, until
-/// from ends: then to ends too (what's read from it, the other thread's).
-/// Read on the way by reader, if any, which tells wayluck what it heard
-/// and may hold bytes back (a request not yet whole) or change them.
-fn carry(from: UnixStream, mut to: UnixStream, mut reader: Option<(Requests, Sender<Said>)>) {
+fn carry(from: UnixStream, mut to: UnixStream, mut reader: Option<Reader>) {
     let mut bytes = vec![0; 64 * 1024];
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MOST_FDS))];
     let mut out = Vec::new();
@@ -431,9 +406,14 @@ fn carry(from: UnixStream, mut to: UnixStream, mut reader: Option<(Requests, Sen
             _ => Vec::new(),
         }));
         let going = match &mut reader {
-            Some((requests, said)) => {
+            Some(Reader {
+                requests,
+                said,
+                stand_in,
+            }) => {
                 out.clear();
-                for heard in requests.pass(&bytes[..read], &mut out) {
+                let mut stand_in = || stand_in.drawable();
+                for heard in requests.pass(&bytes[..read], &mut out, &mut stand_in) {
                     let _ = said.send(Said::Heard(heard));
                 }
                 &out[..]
@@ -452,9 +432,6 @@ fn carry(from: UnixStream, mut to: UnixStream, mut reader: Option<(Requests, Sen
     let _ = to.flush();
 }
 
-/// A program's setup (its byte order, protocol version, authorization),
-/// on to Xwayland with the door's key in place of whatever it brought:
-/// whether its byte order puts the little end first.
 fn let_in(
     program: &mut UnixStream,
     server: &mut UnixStream,
@@ -491,7 +468,6 @@ fn let_in(
     Ok(little)
 }
 
-/// bytes to to, the file descriptors with the first of them.
 fn send(to: &UnixStream, bytes: &[u8], fds: &[OwnedFd]) -> io::Result<()> {
     let fds: Vec<BorrowedFd> = fds.iter().map(|fd| fd.as_fd()).collect();
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MOST_FDS))];
@@ -519,8 +495,6 @@ fn send(to: &UnixStream, bytes: &[u8], fds: &[OwnedFd]) -> io::Result<()> {
 }
 
 impl Key {
-    /// A new cookie, and an authority file in memory with it (a memfd;
-    /// closed if wayluck starts a program).
     fn make() -> io::Result<(Key, OwnedFd)> {
         let mut cookie = [0; 16];
         File::open("/dev/urandom")?.read_exact(&mut cookie)?;
@@ -542,12 +516,10 @@ impl Key {
 }
 
 impl Door {
-    /// Xwayland's own display, once it's ready.
     pub fn xwayland(&self) -> Option<u32> {
         self.xwayland
     }
 
-    /// How to reach Xwayland, once it's ready.
     pub(super) fn way(&self) -> Option<Way> {
         Some(Way {
             xwayland: self.xwayland?,
@@ -569,11 +541,6 @@ impl Way {
     }
 }
 
-/// Display number's abstract socket (the name X servers on Linux listen
-/// at, beside their socket file), listened on: if no live process has it,
-/// and its lock file is free or its holder gone. Only one process can hold
-/// it, and it goes with its holder: no other wayluck takes the display
-/// while it's held, whatever lock files are left behind.
 pub(super) fn claim(number: u32) -> Option<UnixListener> {
     let claimed = UnixListener::bind_addr(&abstract_name(number).ok()?).ok()?;
     let lock = format!("/tmp/.X{number}-lock");
@@ -581,8 +548,6 @@ pub(super) fn claim(number: u32) -> Option<UnixListener> {
     (!locked).then_some(claimed)
 }
 
-/// Xwayland, at display number's abstract socket: wayluck claimed it for
-/// Xwayland, so it's there whatever becomes of socket files.
 fn reach(number: u32) -> io::Result<UnixStream> {
     UnixStream::connect_addr(&abstract_name(number)?)
 }
@@ -591,14 +556,11 @@ fn abstract_name(number: u32) -> io::Result<SocketAddr> {
     SocketAddr::from_abstract_name(format!("/tmp/.X11-unix/X{number}").as_bytes())
 }
 
-/// An X display's lock file (/tmp/.X<n>-lock, the holder's pid in it): the
-/// display is wayluck's while it's held. Let go, the files go.
 struct Lock {
     number: u32,
 }
 
 impl Lock {
-    /// Display number's, if it's free (or its holder is gone).
     fn take(number: u32) -> Option<Lock> {
         let path = format!("/tmp/.X{number}-lock");
         let created = OpenOptions::new().write(true).create_new(true).open(&path);
@@ -619,7 +581,6 @@ impl Lock {
     }
 }
 
-/// Whether the process a lock file names is gone.
 fn holder_gone(path: &str) -> bool {
     let mut pid = String::new();
     let read = File::open(path).and_then(|mut f| f.read_to_string(&mut pid));
@@ -638,8 +599,6 @@ impl Drop for Lock {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // Displays near the end, which nothing else here takes.
 
     #[test]
     fn a_display_whose_socket_is_held_isnt_claimed() {

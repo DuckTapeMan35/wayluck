@@ -1,11 +1,9 @@
-//! What wayluck's tests share: a wayluck of their own, headless, driven
-//! through its test control socket, and clients to put in it.
-
 #![allow(dead_code)] // each test uses some of it
 
 pub mod capture;
 pub mod layer;
 pub mod output_manager;
+pub mod portal;
 pub mod taskbar;
 pub mod wayland;
 pub mod wm;
@@ -79,6 +77,7 @@ impl Session {
             .env("XDG_CONFIG_HOME", dir.join("config"))
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("DISPLAY")
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .env("RUST_LOG", "wayluck=debug")
             .stdout(Stdio::null())
             .stderr(log)

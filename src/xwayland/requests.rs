@@ -1,58 +1,44 @@
-//! What X programs send, read as it passes through the door: the stream
-//! cut into requests, those wayluck wants to know about picked out, and
-//! those no program may make turned into one that fails. The rest is only
-//! counted past.
-
 use super::struts::Strut;
 
-/// What a program's requests tell wayluck.
 #[derive(Debug, PartialEq)]
 pub enum Heard {
-    /// A window's strut set (Some) or taken away (None).
     Strut(u32, Option<Strut>),
 }
 
-/// What the door knows of Xwayland: its numbers for the atoms it reads
-/// requests for, and for the extensions whose requests it turns down.
 #[derive(Clone, Copy, Debug)]
 pub struct Known {
+    pub root: u32,
     pub strut: u32,
     pub strut_partial: u32,
-    /// The SECURITY extension's major opcode, if Xwayland has it.
     pub security: Option<u8>,
+    pub shm: Option<u8>,
 }
 
 const GET_GEOMETRY: u8 = 14;
 const CHANGE_PROPERTY: u8 = 18;
 const DELETE_PROPERTY: u8 = 19;
+const GET_IMAGE: u8 = 73;
+/// MIT-SHM's GetImage, into shared memory.
+const SHM_GET_IMAGE: u8 = 4;
 /// Who may connect: a program let in by the door mustn't let others in.
 const CHANGE_HOSTS: u8 = 109;
 const SET_ACCESS_CONTROL: u8 = 111;
 /// SECURITY's request minting a cookie (one more way in).
 const GENERATE_AUTHORIZATION: u8 = 1;
 
-/// One program's requests, read as they come (after its setup).
 pub struct Requests {
     known: Known,
-    /// Its byte order: little end first?
     little: bool,
-    /// What's come of a request not yet passed on: until it's known what
-    /// it is, or (one to read) until it's whole.
     pending: Vec<u8>,
-    /// Bytes left of the request being passed over: on to Xwayland, or
-    /// (one turned down) dropped.
     skip: usize,
     dropping: bool,
 }
 
-/// What's to be done with a request.
 enum Fate {
-    /// On as it is, unread.
     Pass,
-    /// On, once whole, and read.
     Read,
-    /// Instead, one that fails: the program hears an error for it.
     Refuse,
+    Image,
 }
 
 impl Requests {
@@ -66,9 +52,12 @@ impl Requests {
         }
     }
 
-    /// More of the stream: what goes on to Xwayland is added to out, and
-    /// what the requests it completes tell is returned.
-    pub fn pass(&mut self, mut bytes: &[u8], out: &mut Vec<u8>) -> Vec<Heard> {
+    pub fn pass(
+        &mut self,
+        mut bytes: &[u8],
+        out: &mut Vec<u8>,
+        stand_in: &mut impl FnMut() -> Option<u32>,
+    ) -> Vec<Heard> {
         let mut heard = Vec::new();
         loop {
             let skipped = self.skip.min(bytes.len());
@@ -87,7 +76,17 @@ impl Requests {
             };
             let have = self.pending.len().min(length);
             match fate {
-                Fate::Read if have < length => break,
+                Fate::Read | Fate::Image if have < length => break,
+                Fate::Image => {
+                    let mut request: Vec<u8> = self.pending.drain(..length).collect();
+                    if self.reads_root(&request) {
+                        match stand_in() {
+                            Some(drawable) => self.put_u32(&mut request, 4, drawable),
+                            None => request = self.failing(),
+                        }
+                    }
+                    out.extend(request);
+                }
                 Fate::Read => {
                     let request: Vec<u8> = self.pending.drain(..length).collect();
                     heard.extend(self.read(&request));
@@ -107,8 +106,6 @@ impl Requests {
         heard
     }
 
-    /// The next request's length in bytes, and what's to be done with it:
-    /// once enough of it's come to say.
     fn next(&self) -> Option<(usize, Fate)> {
         let (p, little) = (&self.pending, self.little);
         if p.len() < 4 {
@@ -125,14 +122,14 @@ impl Requests {
             CHANGE_PROPERTY | DELETE_PROPERTY => Fate::Read,
             CHANGE_HOSTS | SET_ACCESS_CONTROL => Fate::Refuse,
             m if Some(m) == self.known.security && minor == GENERATE_AUTHORIZATION => Fate::Refuse,
+            GET_IMAGE => Fate::Image,
+            m if Some(m) == self.known.shm && minor == SHM_GET_IMAGE => Fate::Image,
             _ => Fate::Pass,
         };
         // A broken one (shorter than its header): nothing more's read.
         Some((length.max(4), fate))
     }
 
-    /// A request in place of one turned down, the same one in the count X
-    /// keeps of them, that fails: the geometry of no drawable.
     fn failing(&self) -> Vec<u8> {
         let mut request = vec![GET_GEOMETRY, 0];
         if self.little {
@@ -144,7 +141,19 @@ impl Requests {
         request
     }
 
-    /// What a whole request tells, if anything.
+    fn reads_root(&self, r: &[u8]) -> bool {
+        r.len() >= 16 && u32_at(r, 4, self.little) == self.known.root
+    }
+
+    fn put_u32(&self, r: &mut [u8], at: usize, value: u32) {
+        let bytes = if self.little {
+            value.to_le_bytes()
+        } else {
+            value.to_be_bytes()
+        };
+        r[at..at + 4].copy_from_slice(&bytes);
+    }
+
     fn read(&self, r: &[u8]) -> Option<Heard> {
         let little = self.little;
         let k = self.known;
@@ -201,16 +210,19 @@ mod tests {
     use super::*;
 
     const KNOWN: Known = Known {
+        root: 400,
         strut: 300,
         strut_partial: 301,
         security: Some(140),
+        shm: Some(130),
     };
+
+    /// What stands in for the root.
+    const STAND_IN: u32 = 500;
 
     /// NoOperation, 3 units long.
     const NOTHING: [u8; 12] = [127, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
-    /// ChangeProperty: replace, window 7, _NET_WM_STRUT_PARTIAL, CARDINAL,
-    /// 32-bit, 12 of them.
     fn strut() -> Vec<u8> {
         let values = [0, 0, 30, 0, 0, 0, 0, 0, 0, 1919, 0, 0];
         let mut r = vec![18, 0, (6 + values.len()) as u8, 0];
@@ -225,7 +237,6 @@ mod tests {
         r
     }
 
-    /// DeleteProperty: window 7, _NET_WM_STRUT_PARTIAL.
     fn unstrut() -> Vec<u8> {
         let mut r = vec![19, 0, 3, 0];
         r.extend(u32::to_le_bytes(7));
@@ -236,11 +247,28 @@ mod tests {
     /// SetAccessControl: disable (a request with no more to it).
     const OPEN_UP: [u8; 4] = [111, 0, 1, 0];
 
-    /// SECURITY's GenerateAuthorization, its cookie's name and data and
-    /// the rest (made up: only its length matters).
     fn mint() -> Vec<u8> {
         let mut r = vec![140, 1, 5, 0];
         r.extend([0; 16]);
+        r
+    }
+
+    fn image(drawable: u32) -> Vec<u8> {
+        let mut r = vec![73, 2, 5, 0];
+        r.extend(u32::to_le_bytes(drawable));
+        r.extend([0, 0, 0, 0, 0x80, 0x07, 0x38, 0x04]);
+        r.extend(u32::to_le_bytes(u32::MAX));
+        r
+    }
+
+    fn shm_image(drawable: u32) -> Vec<u8> {
+        let mut r = vec![130, 4, 8, 0];
+        r.extend(u32::to_le_bytes(drawable));
+        r.extend([0, 0, 0, 0, 0x80, 0x07, 0x38, 0x04]);
+        r.extend(u32::to_le_bytes(u32::MAX));
+        r.extend([2, 0, 0, 0]);
+        r.extend(u32::to_le_bytes(9));
+        r.extend(u32::to_le_bytes(0));
         r
     }
 
@@ -254,6 +282,9 @@ mod tests {
             OPEN_UP.to_vec(),
             mint(),
             unstrut(),
+            image(KNOWN.root),
+            shm_image(KNOWN.root),
+            image(7),
             NOTHING.to_vec(),
         ]
         .concat()
@@ -266,6 +297,9 @@ mod tests {
             FAILING.to_vec(),
             FAILING.to_vec(),
             unstrut(),
+            image(STAND_IN),
+            shm_image(STAND_IN),
+            image(7),
             NOTHING.to_vec(),
         ]
         .concat()
@@ -280,7 +314,8 @@ mod tests {
     fn struts_are_read_and_ways_in_turned_down() {
         let mut requests = Requests::new(KNOWN, true);
         let mut out = Vec::new();
-        assert_eq!(requests.pass(&stream(), &mut out), heard());
+        let heard = requests.pass(&stream(), &mut out, &mut || Some(STAND_IN));
+        assert_eq!(heard, self::heard());
         assert_eq!(out, passed());
     }
 
@@ -292,7 +327,7 @@ mod tests {
             let mut out = Vec::new();
             let heard: Vec<Heard> = stream
                 .chunks(size)
-                .flat_map(|c| requests.pass(c, &mut out))
+                .flat_map(|c| requests.pass(c, &mut out, &mut || Some(STAND_IN)))
                 .collect();
             assert_eq!(heard, self::heard(), "in pieces of {size}");
             assert_eq!(out, passed(), "in pieces of {size}");
@@ -302,15 +337,24 @@ mod tests {
     #[test]
     fn other_properties_tell_nothing() {
         let known = Known {
+            root: 1,
             strut: 1,
             strut_partial: 2,
             security: None,
+            shm: None,
         };
         let mut requests = Requests::new(known, true);
         let mut out = Vec::new();
-        assert_eq!(
-            requests.pass(&[NOTHING.to_vec(), strut()].concat(), &mut out),
-            vec![]
-        );
+        let stream = [NOTHING.to_vec(), strut()].concat();
+        assert_eq!(requests.pass(&stream, &mut out, &mut || None), vec![]);
+    }
+
+    #[test]
+    fn the_roots_pixels_fail_with_nothing_standing_in() {
+        let mut requests = Requests::new(KNOWN, true);
+        let mut out = Vec::new();
+        let stream = [image(KNOWN.root), shm_image(KNOWN.root), image(7)].concat();
+        requests.pass(&stream, &mut out, &mut || None);
+        assert_eq!(out, [&FAILING[..], &FAILING, &image(7)].concat());
     }
 }

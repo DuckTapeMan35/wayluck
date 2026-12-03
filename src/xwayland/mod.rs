@@ -8,8 +8,11 @@ mod docks;
 mod door;
 mod hints;
 mod menus;
+mod portal;
 mod requests;
+mod screencast;
 mod selection;
+mod stand_in;
 mod struts;
 mod windows;
 

@@ -1,7 +1,3 @@
-//! X windows under a window manager: it hears of them as of any window
-//! (names, parent, size limits, fullscreen requests), and what it decides
-//! (where, how big, focus, fullscreen, close) reaches their X clients.
-
 mod harness;
 use harness::{PATIENCE, Session, wait_for, wayland, wm, wm::Wm, x::XWindow};
 use std::{
@@ -107,8 +103,6 @@ fn file_descriptors_get_through_to_xwayland() {
         .expect("Xwayland didn't get the memory");
 }
 
-/// The test window manager itself: what it does to a Wayland window, the
-/// tests below expect for X windows.
 #[test]
 fn wayland_windows_go_where_the_window_manager_places_them() {
     let mut session = Session::start();

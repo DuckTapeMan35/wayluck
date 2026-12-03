@@ -1,8 +1,3 @@
-//! The clipboard and the primary selection between X and Wayland, by the
-//! Wayland rule: only while an X window has the keyboard may X programs
-//! paste what's on them, or set them. A program in the background can
-//! neither read what was copied in a Wayland window nor replace it.
-
 use crate::Wayluck;
 use smithay::wayland::selection::{
     SelectionTarget,
@@ -17,8 +12,6 @@ use smithay::wayland::selection::{
 };
 use std::os::fd::OwnedFd;
 
-/// What Wayland clients last copied, as what it can be pasted as (None:
-/// nothing, or it's X's): for an Xwayland that starts after.
 #[derive(Default)]
 pub struct WaylandSelections {
     clipboard: Option<Vec<String>>,
@@ -35,9 +28,6 @@ impl WaylandSelections {
 }
 
 impl Wayluck {
-    /// A Wayland client set a selection (mime types: what it can be pasted
-    /// as), or cleared it (None): X's side follows. Kept for an Xwayland
-    /// that isn't ready yet, which is told when it is.
     pub fn wayland_selection_set(&mut self, ty: SelectionTarget, mime_types: Option<Vec<String>>) {
         *self.wayland_selections.of(ty) = mime_types.clone();
         if let Some(xwm) = self.xwm.as_mut()
@@ -48,7 +38,6 @@ impl Wayluck {
     }
 }
 
-/// Xwayland is ready: X's side gets what Wayland clients copied before.
 pub(super) fn ready(state: &mut Wayluck) {
     for ty in [SelectionTarget::Clipboard, SelectionTarget::Primary] {
         let mime_types = state.wayland_selections.of(ty).clone();
@@ -58,8 +47,6 @@ pub(super) fn ready(state: &mut Wayluck) {
     }
 }
 
-/// An X program asks to paste what a Wayland client copied: only while
-/// an X window has the keyboard.
 pub(super) fn may_paste(state: &Wayluck, selection: SelectionTarget) -> bool {
     let allowed = state.x_has_keyboard();
     if !allowed {
@@ -70,7 +57,6 @@ pub(super) fn may_paste(state: &Wayluck, selection: SelectionTarget) -> bool {
     allowed
 }
 
-/// It may: the Wayland client that copied it writes it to fd.
 pub(super) fn paste(
     state: &mut Wayluck,
     selection: SelectionTarget,
@@ -90,8 +76,6 @@ pub(super) fn paste(
     }
 }
 
-/// An X program copied: what's on Wayland's side becomes that, only
-/// while an X window has the keyboard.
 pub(super) fn copied(state: &mut Wayluck, selection: SelectionTarget, mime_types: Vec<String>) {
     if !state.x_has_keyboard() {
         return tracing::info!(
@@ -107,8 +91,6 @@ pub(super) fn copied(state: &mut Wayluck, selection: SelectionTarget, mime_types
     }
 }
 
-/// What an X program copied is gone (the program went, or gave it up):
-/// so is Wayland's side of it, if that's still X's.
 pub(super) fn cleared(state: &mut Wayluck, selection: SelectionTarget) {
     let dh = &state.display_handle;
     match selection {
