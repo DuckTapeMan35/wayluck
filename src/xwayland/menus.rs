@@ -26,6 +26,9 @@ impl Wayluck {
 }
 
 pub(super) fn mapped(state: &mut Wayluck, window: X11Surface) {
+    if super::windows::covers_a_monitor(state, &window) {
+        return;
+    }
     tracing::debug!(
         "X: menu {} at {:?}",
         window.window_id(),

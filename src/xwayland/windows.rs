@@ -1,7 +1,3 @@
-//! X windows wayluck shows: windows like any other once Xwayland has given
-//! them a surface. The window manager places them, and hears what their
-//! clients ask (names, parent, size limits, fullscreen).
-
 use crate::{Wayluck, entities::WindowId};
 use smithay::{
     desktop::Window,
@@ -9,17 +5,12 @@ use smithay::{
 };
 use std::sync::Mutex;
 
-/// An X window asked to be fullscreen (or not) before it was a window:
-/// the window manager hears so with it.
 #[derive(Default)]
 struct AskedFullscreen(Mutex<bool>);
 
-/// Xwayland made the surface a shown X window is drawn on: from now on
-/// it's a window like the others, which the window manager hears of
-/// (without one, it cascades). Not before: clicks and keys reach it
-/// through its surface.
 pub(super) fn associated(state: &mut Wayluck, window: &X11Surface) {
-    let managed = !window.is_override_redirect() && window.is_mapped();
+    let covers = covers_a_monitor(state, window);
+    let managed = (!window.is_override_redirect() || covers) && window.is_mapped();
     if !managed || state.windows.find_x11(window).is_some() {
         return;
     }
@@ -41,20 +32,25 @@ pub(super) fn associated(state: &mut Wayluck, window: &X11Surface) {
     // Asked by message since it was mapped, or else set in _NET_WM_STATE
     // before (as EWMH allows; smithay reads it at the map request).
     let asked = (window.user_data().get::<AskedFullscreen>()).map(|a| *a.0.lock().unwrap());
-    if let Some(on) = asked.or(window.is_fullscreen().then_some(true)) {
+    let fullscreen = window.is_fullscreen() || covers;
+    if let Some(on) = asked.or(fullscreen.then_some(true)) {
         state.wm_fullscreen_request(id, on);
     }
 }
 
-/// An X client wants its window shown: mapped, Xwayland makes it a
-/// surface, and then it's a window.
+pub(super) fn covers_a_monitor(state: &Wayluck, window: &X11Surface) -> bool {
+    let rect = window.geometry();
+    (state.space.outputs())
+        .filter_map(|o| state.space.output_geometry(o))
+        .any(|monitor| rect.contains_rect(monitor))
+}
+
 pub(super) fn map_request(window: &X11Surface) {
     if let Err(e) = window.set_mapped(true) {
         tracing::warn!("X: can't show window {}: {e}", window.window_id());
     }
 }
 
-/// Hidden, an X window is closed: shown again, it's new.
 pub(super) fn unmapped(state: &mut Wayluck, window: &X11Surface) {
     if let Some(id) = state.windows.find_x11(window) {
         tracing::info!("X: window {} ({id}) hidden", window.window_id());
@@ -72,10 +68,6 @@ pub(super) fn destroyed(state: &mut Wayluck, window: &X11Surface) {
     }
 }
 
-/// An X client asks for its window to be somewhere (x, y), or some size
-/// (w, h). Its size it may pick (as a Wayland client does), until the
-/// window manager has placed it; where it is, only until it's shown. X
-/// needs an answer either way.
 pub(super) fn configure_request(
     state: &mut Wayluck,
     window: &X11Surface,
@@ -102,8 +94,6 @@ pub(super) fn configure_request(
     }
 }
 
-/// What a client called its window changed, or its parent, or its size
-/// limits: the window manager hears (and clients listing windows).
 pub(super) fn property_changed(
     state: &mut Wayluck,
     window: &X11Surface,
@@ -133,8 +123,6 @@ pub(super) fn property_changed(
     }
 }
 
-/// An X client says its window wants the user's attention (on), or no
-/// longer.
 pub(super) fn demands_attention(state: &mut Wayluck, window: &X11Surface, on: bool) {
     if let Err(e) = window.set_demands_attention(on) {
         tracing::debug!("X: can't tell window {}: {e}", window.window_id());
@@ -144,18 +132,12 @@ pub(super) fn demands_attention(state: &mut Wayluck, window: &X11Surface, on: bo
     }
 }
 
-/// An X client, or a pager, asked for a window to be the active one: the
-/// window manager hears so, and decides.
 pub(super) fn activate_request(state: &mut Wayluck, window: &X11Surface) {
     if let Some(id) = state.windows.find_x11(window) {
         state.wm_activate_request(id);
     }
 }
 
-/// An X client asked for its window to be fullscreen (on), or not. That's
-/// the window manager's to give: it hears, now or (before it's a window)
-/// with it, and its answer comes in a transaction. Without one, nothing
-/// changes.
 pub(super) fn fullscreen_request(state: &mut Wayluck, window: &X11Surface, on: bool) {
     match state.windows.find_x11(window) {
         Some(id) => {

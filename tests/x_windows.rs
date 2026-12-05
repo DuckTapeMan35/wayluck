@@ -575,7 +575,19 @@ fn x_menus_are_no_windows_of_the_window_manager() {
     );
 }
 
-/// Text copied in a Wayland window pastes into an X window.
+#[test]
+fn an_x_menu_covering_a_monitor_is_a_window_asking_to_be_fullscreen() {
+    let session = Session::start();
+    let wm = Wm::start(&session);
+    let cover = XWindow::open_menu(&session.x_display, "xcover", (0, 0), (1280, 800));
+    let heard = wm.window("xcover");
+    wm.wait_for(heard.id, "the fullscreen request", |w| {
+        w.fullscreen_requests == [true]
+    });
+    wm.focus(heard.id);
+    session.wait_for(|| cover.focused().then_some(()), "it to have focus");
+}
+
 #[test]
 fn wayland_copies_paste_into_x() {
     let mut session = Session::start();
