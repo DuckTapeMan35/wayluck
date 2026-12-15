@@ -56,6 +56,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         {
             testing::headless::init(&mut event_loop, &mut state)?;
             testing::control::init(&mut event_loop, &state)?;
+            // fake cursor centering so tests work off of 0,0
+            state.cursor_centered = true;
         }
     } else {
         backend::winit::init(&mut event_loop, &mut state)?;

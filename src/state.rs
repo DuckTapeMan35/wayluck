@@ -72,6 +72,7 @@ pub struct Wayluck {
     pub loop_handle: LoopHandle<'static, Wayluck>,
     pub start_time: std::time::Instant,
     pub cursor: Cursor,
+    pub cursor_centered: bool,
     /// Switches to another TTY (Ctrl+Alt+F-key); None: nested, there's none.
     pub change_vt: Option<ChangeVt>,
     pub popups: PopupManager,
@@ -213,6 +214,7 @@ impl Wayluck {
             loop_handle: event_loop.handle(),
             compositor_state,
             cursor: Cursor::default(),
+            cursor_centered: false,
             change_vt: None,
             popups: PopupManager::default(),
             wm,

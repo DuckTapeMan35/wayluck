@@ -57,6 +57,24 @@ impl Wayluck {
         if kept != pointer {
             self.move_pointer(kept, InputTime::now());
         }
+
+        // Center the cursor once, when the first output appears.
+        if !self.cursor_centered {
+            let first = self.monitors().next().cloned();
+            if let Some(output) = first {
+                let geo = self
+                    .space
+                    .output_geometry(&output)
+                    .expect("monitor is in the space");
+                let center = Point::from((
+                    geo.loc.x as f64 + geo.size.w as f64 / 2.0,
+                    geo.loc.y as f64 + geo.size.h as f64 / 2.0,
+                ));
+                self.move_pointer(center, InputTime::now());
+                self.cursor_centered = true;
+            }
+        }
+
         if !came_or_went.is_empty() && self.wm.manager.is_none() {
             self.show_own_scene();
         }

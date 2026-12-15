@@ -1,8 +1,3 @@
-//! The pointer's image, where wayluck draws it itself: on hardware. Nested,
-//! the host draws its own cursor, so this draws nothing. A client may show
-//! its own image while the pointer is over it (a text beam, say); otherwise
-//! it's the cursor theme's arrow.
-
 use super::Element;
 use smithay::{
     backend::{
