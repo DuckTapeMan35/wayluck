@@ -223,3 +223,59 @@ fn x_clients_cant_set_the_clipboard_without_the_keyboard() {
     session.window("xlater");
     assert_eq!(victim.paste().as_deref(), Some("mine"));
 }
+
+// The screen: only what the user chose in the picker, and only for
+// wayluck's own portal backend.
+
+/// evdev: Enter (choosing in the picker).
+const KEY_ENTER: u32 = 28;
+
+#[test]
+fn an_ordinary_client_sees_no_capture_protocols() {
+    let mut session = Session::start();
+    session.command("capture-guard on");
+    let seen = harness::capture::capture_globals(&session);
+    assert!(seen.is_empty(), "an ordinary client saw {seen:?}");
+}
+
+#[test]
+fn nothing_is_captured_that_wasnt_chosen() {
+    let mut session = Session::start();
+    session.command("capture-guard grants-only");
+    assert!(
+        harness::capture::try_screenshot(&session).is_none(),
+        "the screen was captured with nothing chosen"
+    );
+}
+
+#[test]
+fn what_the_user_chose_is_captured() {
+    let mut session = Session::start();
+    session.command("capture-guard grants-only");
+    let pick = session.pick();
+    session.picker_up();
+    session.type_keys(&[KEY_ENTER]);
+    let answer = pick.wait_with_output().unwrap();
+    assert!(answer.status.success(), "nothing was chosen");
+    assert!(
+        harness::capture::try_screenshot(&session).is_some(),
+        "what was chosen wasn't captured"
+    );
+}
+
+#[test]
+fn a_choice_is_for_whoever_captures_it_first() {
+    let mut session = Session::start();
+    session.command("capture-guard grants-only");
+    let pick = session.pick();
+    session.picker_up();
+    session.type_keys(&[KEY_ENTER]);
+    pick.wait_with_output().unwrap();
+    // The first capture claims what was chosen; another client, after it,
+    // gets nothing (as anything trying to ride along with a share would).
+    assert!(harness::capture::try_screenshot(&session).is_some());
+    assert!(
+        harness::capture::try_screenshot(&session).is_none(),
+        "a second client captured what the first was granted"
+    );
+}

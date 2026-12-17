@@ -4,6 +4,7 @@ mod pick;
 
 use crate::{
     Wayluck,
+    capture::guard::Granted,
     entities::{OutputId, SceneId},
     render::text::Text,
     wm::protocol::wayluck_wm_scene_v1::WayluckWmSceneV1,
@@ -170,6 +171,7 @@ impl Wayluck {
         if let Err(e) = timer {
             tracing::warn!("can't watch a shared workspace's output: {e}");
         }
+        self.grant_capture(Granted::Output(output.clone()));
         self.answer(Some(format!("Monitor: {}", output.name())));
     }
 

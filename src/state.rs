@@ -1,4 +1,5 @@
 use crate::{
+    capture::guard::Grant,
     capture::image_capture::ImageCapture,
     capture::picker::Picking,
     capture::screencopy,
@@ -89,6 +90,8 @@ pub struct Wayluck {
     pub taskbars: Taskbars,
     pub workspace_list: WorkspaceList,
     pub picking: Picking,
+    /// What the user chose to share in the picker: all that may be captured.
+    pub capture_grants: Vec<Grant>,
     /// Outputs being captured, and when a frame of each was last asked for.
     pub captures: Vec<(Output, std::time::Instant)>,
     pub layer_focus: Option<LayerSurface>,
@@ -227,6 +230,7 @@ impl Wayluck {
             taskbars: Taskbars::default(),
             workspace_list: Default::default(),
             picking: Picking::default(),
+            capture_grants: Vec::new(),
             captures: Vec::new(),
             layer_focus: None,
             shm_state,
@@ -326,6 +330,9 @@ fn listen(
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
     pub copied: std::sync::Mutex<Vec<(Output, u64)>>,
+    /// Started by wayluck as its portal backend, over a connection of its
+    /// own: the one client that may use the capture protocols.
+    pub captures: bool,
 }
 
 impl ClientData for ClientState {

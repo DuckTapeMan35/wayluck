@@ -36,6 +36,10 @@ impl GlobalDispatch<ExtOutputImageCaptureSourceManagerV1, ()> for Wayluck {
     ) {
         data_init.init(resource, ());
     }
+
+    fn can_view(client: Client, _data: &()) -> bool {
+        crate::capture::guard::may_see(&client)
+    }
 }
 
 impl Dispatch<ExtOutputImageCaptureSourceManagerV1, ()> for Wayluck {
@@ -69,6 +73,10 @@ impl GlobalDispatch<ExtForeignToplevelImageCaptureSourceManagerV1, ()> for Waylu
         data_init: &mut DataInit<'_, Self>,
     ) {
         data_init.init(resource, ());
+    }
+
+    fn can_view(client: Client, _data: &()) -> bool {
+        crate::capture::guard::may_see(&client)
     }
 }
 

@@ -188,6 +188,17 @@ fn run(command: &str, state: &mut Wayluck) -> String {
                 .collect();
             windows.join("; ")
         }
+        ["capture-guard", mode] => {
+            use crate::capture::guard::{Guard, set_guard};
+            let to = match *mode {
+                "on" => Guard::On,
+                "off" => Guard::Off,
+                "grants-only" => Guard::GrantsOnly,
+                _ => return "error: capture-guard on|off|grants-only".into(),
+            };
+            set_guard(to);
+            "ok".into()
+        }
         ["move", x, y] => match (x.parse(), y.parse()) {
             (Ok(x), Ok(y)) => {
                 state.move_pointer((x, y).into(), time);

@@ -56,6 +56,7 @@
           postFixup = ''
             wrapProgram $out/bin/wayluck \
               --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath (runtimeLibs pkgs)} \
+              --set-default WAYLUCK_PORTAL ${pkgs.xdg-desktop-portal-wlr}/libexec/xdg-desktop-portal-wlr \
               --prefix PATH : ${
                 pkgs.lib.makeBinPath [
                   pkgs.fontconfig

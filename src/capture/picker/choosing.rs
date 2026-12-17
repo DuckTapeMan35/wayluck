@@ -1,5 +1,5 @@
 use super::overlay::{Choice, columns};
-use crate::Wayluck;
+use crate::{Wayluck, capture::guard::Granted};
 use smithay::{
     input::keyboard::{Keysym, keysyms},
     utils::{Logical, Point},
@@ -79,12 +79,18 @@ impl Wayluck {
         let Some(shown) = &self.picking.shown else {
             return;
         };
+        // What's chosen here, and only here, may be captured: an answer the
+        // asker makes up itself gets no grant.
         match shown.choices.get(shown.selected).cloned() {
             Some(Choice::Monitor(output)) => {
+                self.grant_capture(Granted::Output(output.clone()));
                 self.answer(Some(format!("Monitor: {}", output.name())));
             }
-            Some(Choice::Window(id)) => self.answer(Some(format!("Window: {}", u32::from(id)))),
             Some(Choice::Workspace(scene)) => self.share_workspace(u32::from(scene)),
+            Some(Choice::Window(id)) => {
+                self.grant_capture(Granted::Window(id));
+                self.answer(Some(format!("Window: {}", u32::from(id))));
+            }
             None => {}
         }
         self.picker_gone();

@@ -1,5 +1,6 @@
 use crate::{
     Wayluck,
+    capture::guard::{self, Granted},
     entities::OutputId,
     render::shaders::AsGles,
     render::{self, Element},
@@ -73,12 +74,17 @@ impl GlobalDispatch<ZwlrScreencopyManagerV1, ()> for Wayluck {
     ) {
         data_init.init(resource, ());
     }
+
+    /// Only wayluck's portal backend sees it.
+    fn can_view(client: Client, _data: &()) -> bool {
+        guard::may_see(&client)
+    }
 }
 
 impl Dispatch<ZwlrScreencopyManagerV1, ()> for Wayluck {
     fn request(
-        _state: &mut Self,
-        _client: &Client,
+        state: &mut Self,
+        client: &Client,
         _manager: &ZwlrScreencopyManagerV1,
         request: zwlr_screencopy_manager_v1::Request,
         _data: &(),
@@ -117,6 +123,12 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for Wayluck {
             frame.failed();
             return;
         };
+        // Only what the user chose in the picker.
+        if !state.may_capture(client, &Granted::Output(output.clone())) {
+            let frame = data_init.init(frame, None);
+            frame.failed();
+            return;
+        }
         let frame = data_init.init(
             frame,
             Some(FrameData {

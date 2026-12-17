@@ -44,6 +44,8 @@ struct Capturer {
     size: Option<(i32, i32)>,
     /// The session said what buffers it takes.
     constrained: bool,
+    /// The session was stopped (refused, or its source went).
+    stopped: bool,
     /// The frame asked for came (true) or failed (false).
     frame: Option<bool>,
 }
@@ -80,6 +82,12 @@ impl Screenshot {
 
 /// Capture session's first output, once.
 pub fn screenshot(session: &Session) -> Screenshot {
+    try_screenshot(session).expect("no frame came")
+}
+
+/// Capture session's first output, once, if wayluck lets it: None if the
+/// session is stopped or the frame fails.
+pub fn try_screenshot(session: &Session) -> Option<Screenshot> {
     let stream = UnixStream::connect(session.dir().join(&session.wayland_display)).unwrap();
     let file = session.dir().join("screenshot");
     let mut shot = None;
@@ -92,7 +100,27 @@ pub fn screenshot(session: &Session) -> Screenshot {
         });
         false
     });
-    shot.expect("no frame came")
+    shot
+}
+
+/// Which of the capture protocols' globals a client connecting to session
+/// sees (by interface name).
+pub fn capture_globals(session: &Session) -> Vec<String> {
+    let stream = UnixStream::connect(session.dir().join(&session.wayland_display)).unwrap();
+    let conn = Connection::from_socket(stream).unwrap();
+    let (globals, _queue) = registry_queue_init::<Capturer>(&conn).unwrap();
+    let capturing = [
+        "zwlr_screencopy_manager_v1",
+        "ext_image_copy_capture_manager_v1",
+        "ext_output_image_capture_source_manager_v1",
+        "ext_foreign_toplevel_image_capture_source_manager_v1",
+    ];
+    (globals.contents())
+        .clone_list()
+        .into_iter()
+        .map(|g| g.interface)
+        .filter(|i| capturing.contains(&i.as_str()))
+        .collect()
 }
 
 /// Capture the first output over stream into shared memory backed by
@@ -117,6 +145,9 @@ fn capture(
     let mut capturer = Capturer::default();
     while !capturer.constrained {
         queue.blocking_dispatch(&mut capturer).unwrap();
+        if capturer.stopped {
+            return;
+        }
     }
     let (w, h) = capturer.size.unwrap();
     let memory = File::options()
@@ -163,6 +194,7 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for Capturer {
                 capturer.size = Some((width as i32, height as i32));
             }
             Event::Done => capturer.constrained = true,
+            Event::Stopped => capturer.stopped = true,
             _ => {}
         }
     }
