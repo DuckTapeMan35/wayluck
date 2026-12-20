@@ -1,7 +1,7 @@
-use crate::{
-    Wayluck,
-    capture::guard::{self, Granted},
-};
+//! Sessions on a source: what buffers their frames take, and keeping a
+//! captured window drawn while it's captured.
+
+use crate::Wayluck;
 use smithay::{
     backend::{allocator::Fourcc, renderer::damage::OutputDamageTracker},
     reexports::{
@@ -163,16 +163,12 @@ impl GlobalDispatch<ExtImageCopyCaptureManagerV1, ()> for Wayluck {
     ) {
         data_init.init(resource, ());
     }
-
-    fn can_view(client: Client, _data: &()) -> bool {
-        guard::may_see(&client)
-    }
 }
 
 impl Dispatch<ExtImageCopyCaptureManagerV1, ()> for Wayluck {
     fn request(
         state: &mut Self,
-        client: &Client,
+        _client: &Client,
         manager: &ExtImageCopyCaptureManagerV1,
         request: ext_image_copy_capture_manager_v1::Request,
         _data: &(),
@@ -198,16 +194,6 @@ impl Dispatch<ExtImageCopyCaptureManagerV1, ()> for Wayluck {
                 };
                 let session = data_init.init(session, ());
                 let source = source.data::<Source>().cloned().unwrap_or(Source::Gone);
-                // Only what the user chose in the picker.
-                let granted = match &source {
-                    Source::Output(output) => Some(Granted::Output(output.clone())),
-                    Source::Window(id) => Some(Granted::Window(*id)),
-                    Source::Gone => None,
-                };
-                if granted.is_some_and(|what| !state.may_capture(client, &what)) {
-                    session.stopped();
-                    return;
-                }
                 let cursors = options.contains(Options::PaintCursors);
                 state.start_session(session, source, cursors);
             }

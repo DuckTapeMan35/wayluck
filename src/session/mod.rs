@@ -1,4 +1,6 @@
-mod portal;
+//! wayluck's session: what programs started in it are told, the command
+//! (or init script) that starts it, and the services that hear of it.
+
 mod programs;
 
 use crate::Wayluck;

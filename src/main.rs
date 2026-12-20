@@ -56,9 +56,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         {
             testing::headless::init(&mut event_loop, &mut state)?;
             testing::control::init(&mut event_loop, &state)?;
-            // The tests' screenshots come from an ordinary client: captures
-            // are unguarded unless a test turns the guard on.
-            capture::guard::set_guard(capture::guard::Guard::Off);
             // fake cursor centering so tests work off of 0,0
             state.cursor_centered = true;
         }
@@ -72,12 +69,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     state.open_x_door(&event_loop.handle());
 
     // On the hardware, wayluck is the session: services started for it
-    // hear where it is before anything else starts, and its portal backend
-    // (the one client that may capture the screen) is wayluck's own.
-    // Nested, it would take the outer session's portal over.
+    // hear where it is before anything else starts.
     if args.drm {
         session::import_environment(&state);
-        state.start_portal();
     }
     session::start(&state, args.command.as_deref());
     session::stop_on_signals(&event_loop)?;
