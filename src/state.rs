@@ -2,6 +2,7 @@ use crate::{
     capture::image_capture::ImageCapture,
     capture::picker::Picking,
     capture::screencopy,
+    clipboard::DragIcon,
     entities::{
         EffectsId, Entities, SceneId, SeatId, layers::Layers, outputs::Outputs, scenes::Scenes,
         windows::Windows, workspaces::Workspaces, x_placed::XPlaced,
@@ -73,6 +74,7 @@ pub struct Wayluck {
     pub start_time: std::time::Instant,
     pub cursor: Cursor,
     pub cursor_centered: bool,
+    pub drag_icon: Option<DragIcon>,
     /// Switches to another TTY (Ctrl+Alt+F-key); None: nested, there's none.
     pub change_vt: Option<ChangeVt>,
     pub popups: PopupManager,
@@ -215,6 +217,7 @@ impl Wayluck {
             compositor_state,
             cursor: Cursor::default(),
             cursor_centered: false,
+            drag_icon: None,
             change_vt: None,
             popups: PopupManager::default(),
             wm,

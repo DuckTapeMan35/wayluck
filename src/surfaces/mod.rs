@@ -34,6 +34,9 @@ impl CompositorHandler for Wayluck {
     fn commit(&mut self, surface: &WlSurface) {
         // Keep the surface's buffer for rendering.
         on_commit_buffer_handler::<Self>(surface);
+        if let Some(icon) = &mut self.drag_icon {
+            icon.committed(surface);
+        }
         handle_commit(self, surface);
         // A new buffer, or a change to what's drawn: a frame shows it. (The
         // damage tracker draws only what really changed.)

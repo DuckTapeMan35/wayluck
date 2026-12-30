@@ -1,18 +1,16 @@
-//! The clipboard and drag and drop between Wayland clients (smithay does
-//! the work: wayluck says who has the keyboard), and the clipboard's
-//! side that X programs paste from.
-
 mod control;
+mod drag_icon;
 
 use crate::Wayluck;
+pub use drag_icon::DragIcon;
 use smithay::{
     input::{
         Seat,
-        dnd::{DnDGrab, DndGrabHandler, GrabType, Source},
+        dnd::{DnDGrab, DndGrabHandler, DndTarget, GrabType, Source},
         pointer::Focus,
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::Serial,
+    utils::{Logical, Point, Serial},
     wayland::selection::{
         SelectionHandler, SelectionSource, SelectionTarget,
         data_device::{DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler},
@@ -61,13 +59,13 @@ impl DataDeviceHandler for Wayluck {
 }
 
 /// A client started dragging something with the pointer: smithay carries it
-/// to wherever it's dropped (drawing no icon for it yet). Without a pointer
-/// grab to go with it (touch: wayluck has none), it's cancelled.
+/// to wherever it's dropped. Without a pointer grab to go with it
+/// (touch: wayluck has none), it's cancelled.
 impl WaylandDndGrabHandler for Wayluck {
     fn dnd_requested<S: Source>(
         &mut self,
         source: S,
-        _icon: Option<WlSurface>,
+        icon: Option<WlSurface>,
         seat: Seat<Self>,
         serial: Serial,
         type_: GrabType,
@@ -79,7 +77,26 @@ impl WaylandDndGrabHandler for Wayluck {
         };
         let grab = DnDGrab::new_pointer(&self.display_handle, start, source, seat);
         pointer.set_grab(self, grab, serial, Focus::Keep);
+        // Only now: the grab before it, if a drag too, took its own away.
+        self.drag_icon = icon.map(DragIcon::new);
+        self.queue_redraw();
     }
 }
 
-impl DndGrabHandler for Wayluck {}
+impl DndGrabHandler for Wayluck {
+    fn dropped(
+        &mut self,
+        _target: Option<DndTarget<'_, Self>>,
+        _validated: bool,
+        _seat: Seat<Self>,
+        _location: Point<f64, Logical>,
+    ) {
+        self.drag_icon = None;
+        self.queue_redraw();
+    }
+
+    fn cancelled(&mut self, _seat: Seat<Self>, _location: Point<f64, Logical>) {
+        self.drag_icon = None;
+        self.queue_redraw();
+    }
+}

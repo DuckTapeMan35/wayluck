@@ -39,8 +39,8 @@ impl Wayluck {
     /// The pointer is at location now, by the user's hand or a warp: clients
     /// under it hear, and so does the window manager.
     pub fn move_pointer(&mut self, location: Point<f64, Logical>, time: InputTime) {
-        // Where wayluck draws the cursor, it moved.
-        if self.cursor.drawn {
+        // Where wayluck draws the cursor, or what's dragged, it moved.
+        if self.cursor.drawn || self.drag_icon.is_some() {
             self.queue_redraw();
         }
         let over = self.window_under(location);

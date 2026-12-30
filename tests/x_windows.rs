@@ -759,3 +759,16 @@ fn a_fullscreen_x_menu_covering_monitors_is_on_all_of_them() {
     session.point(1510, 300);
     wm.wait_for(id, "the pointer over nothing", |w| !w.hovered);
 }
+
+#[test]
+fn a_wayland_window_asks_to_be_fullscreen_on_the_monitor_its_client_says() {
+    let mut session = Session::start();
+    session.command("add-monitor HEADLESS-2 800 600");
+    let wm = Wm::start(&session);
+    let window = wayland::Window::open(&session, 0xffcc3333);
+    let id = wm.window("victim").id;
+    window.ask_fullscreen_on("HEADLESS-2");
+    wm.wait_for(id, "the fullscreen request", |w| {
+        w.fullscreen_on.as_deref() == Some("HEADLESS-2")
+    });
+}

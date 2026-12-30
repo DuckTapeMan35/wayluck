@@ -30,12 +30,12 @@ use smithay::{
         },
         gles::element::PixelShaderElement,
     },
-    desktop::{PopupManager, Window, layer_map_for_output},
+    desktop::{PopupManager, Window, layer_map_for_output, utils::send_frames_surface_tree},
     output::Output,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     render_elements,
     utils::{Logical, Physical, Point, Rectangle, Scale, Size},
-    wayland::{seat::WaylandFocus, shell::wlr_layer::Layer},
+    wayland::{compositor::with_states, seat::WaylandFocus, shell::wlr_layer::Layer},
 };
 use std::{
     collections::HashMap,
@@ -90,15 +90,20 @@ where
     let mut elements: Vec<Element<R>> = Vec::new();
 
     let pointer = state.seat.get_pointer().unwrap().current_location();
+    let at = pointer - area.loc.to_f64();
 
     if area.to_f64().contains(pointer) {
-        let at = pointer - area.loc.to_f64();
         elements.extend(state.cursor.elements(renderer, at, scale));
     }
 
     if let Some(picker) = state.picker_elements(output, renderer) {
         elements.extend(picker);
         return elements;
+    }
+
+    // Wherever the pointer is: it may reach onto this output from another.
+    if let Some(icon) = &state.drag_icon {
+        elements.extend(icon.elements(renderer, at, scale));
     }
 
     elements.extend(output_elements(state, output, renderer, scale));
@@ -589,6 +594,15 @@ pub fn frame_done(state: &mut Wayluck, output: &Output) {
     // What the picker shows of windows on no monitor.
     for window in state.picker_windows(output) {
         window.send_frame(output, now, Some(Duration::ZERO), |_, _| {
+            Some(output.clone())
+        });
+    }
+    let pointer = state.seat.get_pointer().unwrap().current_location();
+    if let Some(icon) = state.drag_icon.as_ref().and_then(|i| i.surface())
+        && state.monitor_at(pointer) == Some(output)
+    {
+        with_states(icon, |states| tell_scale(icon, states, output));
+        send_frames_surface_tree(icon, output, now, Some(Duration::ZERO), |_, _| {
             Some(output.clone())
         });
     }

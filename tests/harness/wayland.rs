@@ -23,6 +23,7 @@ use wayland_client::{
         wl_data_source::{self, WlDataSource},
         wl_keyboard,
         wl_keyboard::WlKeyboard,
+        wl_output::{self, WlOutput},
         wl_pointer,
         wl_pointer::WlPointer,
         wl_region::WlRegion,
@@ -74,7 +75,10 @@ pub struct Window {
     manager: WlDataDeviceManager,
     device: WlDataDevice,
     compositor: WlCompositor,
+    shm: WlShm,
     surface: WlSurface,
+    toplevel: XdgToplevel,
+    outputs: Outputs,
     /// Asking for what's behind it blurred: the global, and its object
     /// once it asks.
     effects: Option<ExtBackgroundEffectManagerV1>,
@@ -85,9 +89,12 @@ pub struct Window {
 
 type Token = Arc<Mutex<Option<String>>>;
 
+type Outputs = Arc<Mutex<Vec<(String, WlOutput)>>>;
+
 #[derive(Default)]
 struct Clip {
     serial: u32,
+    pressed: u32,
     copied: Option<String>,
     offers: Vec<(WlDataOffer, Vec<String>)>,
     selection: Option<(WlDataOffer, Vec<String>)>,
@@ -132,6 +139,11 @@ impl Window {
         let effects = globals.bind(&qh, 1..=1, ()).ok();
         let activation = globals.bind(&qh, 1..=1, ()).ok();
         let surface = compositor.create_surface(&qh, ());
+        for global in globals.contents().clone_list() {
+            if global.interface == "wl_output" {
+                let _: WlOutput = globals.registry().bind(global.name, 4, &qh, ());
+            }
+        }
         let scales: WpFractionalScaleManagerV1 = globals.bind(&qh, 1..=1, ()).unwrap();
         scales.get_fractional_scale(&surface, &qh, ());
         let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
@@ -141,10 +153,12 @@ impl Window {
 
         let seen = Arc::new(Mutex::new(Seen::default()));
         let clip = Arc::new(Mutex::new(Clip::default()));
+        let outputs = Outputs::default();
         let mut client = Client {
             seen: seen.clone(),
             clip: clip.clone(),
-            shm,
+            outputs: outputs.clone(),
+            shm: shm.clone(),
             surface: surface.clone(),
             argb,
             slow,
@@ -162,12 +176,44 @@ impl Window {
             manager,
             device,
             compositor,
+            shm,
             surface,
+            toplevel,
+            outputs,
             effects,
             effect: OnceCell::new(),
             activation,
             seat,
         }
+    }
+
+    pub fn ask_fullscreen_on(&self, output: &str) {
+        let on = wait_for(
+            || {
+                let outputs = self.outputs.lock().unwrap();
+                let found = outputs.iter().find(|(name, _)| name == output);
+                found.map(|(_, o)| o.clone())
+            },
+            output,
+        );
+        self.toplevel.set_fullscreen(Some(&on));
+        self.sync();
+    }
+
+    /// Start dragging, with the button pressed on it: an icon filled with
+    /// argb, size big, its top left at from the pointer.
+    pub fn drag(&self, argb: u32, size: (i32, i32), from: (i32, i32)) -> WlSurface {
+        let source = self.manager.create_data_source(&self.qh, ());
+        source.offer(TEXT.into());
+        let icon = self.compositor.create_surface(&self.qh, ());
+        let serial = self.clip.lock().unwrap().pressed;
+        (self.device).start_drag(Some(&source), &self.surface, Some(&icon), serial);
+        icon.offset(from.0, from.1);
+        icon.attach(Some(&filled(&self.shm, &self.qh, argb, size)), 0, 0);
+        icon.damage_buffer(0, 0, size.0, size.1);
+        icon.commit();
+        self.sync();
+        icon
     }
 
     /// Ask to be brought forward (xdg-activation): with a token from its
@@ -264,6 +310,7 @@ impl Window {
 struct Client {
     seen: Arc<Mutex<Seen>>,
     clip: Arc<Mutex<Clip>>,
+    outputs: Outputs,
     shm: WlShm,
     surface: WlSurface,
     argb: u32,
@@ -276,16 +323,21 @@ impl Client {
     /// A buffer of its size, all its colour, attached and committed.
     fn draw(&mut self, qh: &QueueHandle<Client>) {
         let (w, h) = self.size;
-        let mut file = tempfile();
-        let pixels: Vec<u8> = (0..w * h).flat_map(|_| self.argb.to_le_bytes()).collect();
-        file.write_all(&pixels).unwrap();
-        let pool = self.shm.create_pool(file.as_fd(), w * h * 4, qh, ());
-        let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, qh, ());
-        pool.destroy();
+        let buffer = filled(&self.shm, qh, self.argb, self.size);
         self.surface.attach(Some(&buffer), 0, 0);
         self.surface.damage_buffer(0, 0, w, h);
         self.surface.commit();
     }
+}
+
+fn filled(shm: &WlShm, qh: &QueueHandle<Client>, argb: u32, (w, h): (i32, i32)) -> WlBuffer {
+    let mut file = tempfile();
+    let pixels: Vec<u8> = (0..w * h).flat_map(|_| argb.to_le_bytes()).collect();
+    file.write_all(&pixels).unwrap();
+    let pool = shm.create_pool(file.as_fd(), w * h * 4, qh, ());
+    let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, qh, ());
+    pool.destroy();
+    buffer
 }
 
 /// An unnamed file for a buffer's pixels.
@@ -436,12 +488,35 @@ impl Dispatch<WlPointer, ()> for Client {
         match event {
             wl_pointer::Event::Enter { .. } => seen.pointed = true,
             wl_pointer::Event::Leave { .. } => seen.pointed = false,
-            wl_pointer::Event::Button { button, state, .. } => {
+            wl_pointer::Event::Button {
+                serial,
+                button,
+                state,
+                ..
+            } => {
                 let pressed =
                     state == wayland_client::WEnum::Value(wl_pointer::ButtonState::Pressed);
+                if pressed {
+                    client.clip.lock().unwrap().pressed = serial;
+                }
                 seen.buttons.push((button, pressed));
             }
             _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlOutput, ()> for Client {
+    fn event(
+        client: &mut Self,
+        output: &WlOutput,
+        event: wl_output::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Name { name } = event {
+            client.outputs.lock().unwrap().push((name, output.clone()));
         }
     }
 }
