@@ -469,6 +469,7 @@ fn draw_or_wait(state: &mut Wayluck, udev: &Rc<RefCell<Udev>>, output: &Output) 
         }
     };
     screen.in_flight = shown;
+    screencopy::capture(state, output, &mut renderer, changed);
     drop(u);
     // Nothing new to show: clients waiting to draw needn't wait for a vblank.
     if !shown {
