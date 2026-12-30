@@ -368,6 +368,10 @@ impl Wm {
         });
     }
 
+    pub fn leave_to(&self, id: u32, (x, y, w, h): (i32, i32, i32, i32)) {
+        self.send(|tx| self.proxy(id).leave_to(tx, x, y, w, h));
+    }
+
     pub fn start_from_unplaced(&self, id: u32) {
         self.send(|tx| {
             self.proxy(id).start_from(tx, 0, 0, 10, 10);

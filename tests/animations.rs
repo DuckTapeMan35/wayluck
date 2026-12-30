@@ -360,3 +360,69 @@ fn placed_again_on_its_way_a_window_on_a_spring_keeps_its_speed() {
     );
     assert_eq!(session_window(&mut session), PLACE.0);
 }
+
+const OUTSIDE: (i32, i32, i32, i32) = (-600, 100, 400, 300);
+
+#[test]
+fn a_leaving_window_is_drawn_moving_away_then_gone() {
+    let mut session = Session::start();
+    let (wm, _window, id) = placed_window(&mut session);
+    wm.set_curve(1000, LINEAR);
+    wm.leave_to(id, ELSEWHERE);
+    wait_for(|| animating(&mut session, "victim"), "it to move");
+    assert_eq!(
+        session.command("windows"),
+        "",
+        "still there for the pointer"
+    );
+    let (x, y, ..) = PLACE;
+    assert_eq!(
+        screenshot(&session).at(x + 200, y + 150),
+        GREEN,
+        "not drawn"
+    );
+    wait_for(
+        || animating(&mut session, "victim").is_none().then_some(()),
+        "it to be gone",
+    );
+    let (x, y, ..) = ELSEWHERE;
+    assert_ne!(
+        screenshot(&session).at(x + 200, y + 150),
+        GREEN,
+        "still drawn"
+    );
+    assert_eq!(wm.failed(), 0);
+}
+
+#[test]
+fn placed_again_while_leaving_it_turns_around_wherever_it_would_start() {
+    let mut session = Session::start();
+    let (wm, _window, id) = placed_window(&mut session);
+    wm.set_curve(60_000, LINEAR);
+    wm.leave_to(id, OUTSIDE);
+    wait_for(|| animating(&mut session, "victim"), "it to move");
+    std::thread::sleep(Duration::from_millis(300));
+    let before = animating(&mut session, "victim").unwrap();
+    wm.place(id, PLACE, false, Some((1000, 0, 400, 300)));
+    session.window("victim");
+    let now = animating(&mut session, "victim").unwrap();
+    assert!((now.0 - before.0).abs() <= 20, "{before:?} then {now:?}");
+}
+
+#[test]
+fn without_an_animation_set_a_leaving_window_is_hidden_at_once() {
+    let mut session = Session::start();
+    let (wm, _window, id) = placed_window(&mut session);
+    wm.leave_to(id, ELSEWHERE);
+    wait_for(
+        || session.command("windows").is_empty().then_some(()),
+        "it to be hidden",
+    );
+    assert_eq!(animating(&mut session, "victim"), None);
+    let (x, y, ..) = PLACE;
+    assert_ne!(
+        screenshot(&session).at(x + 20, y + 20),
+        GREEN,
+        "still drawn"
+    );
+}

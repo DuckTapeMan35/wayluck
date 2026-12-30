@@ -155,6 +155,16 @@ where
         scene_window_elements(state, renderer, &frame, id, at, drawing);
     }
 
+    let leaving: Vec<_> = (state.scenes.shown_on(output))
+        .map(|scene| scene.leaving().rev().collect())
+        .unwrap_or_default();
+    for id in leaving {
+        if let Some(rect) = state.windows.animated_at(id, frame.now) {
+            let drawing = (&mut elements, &mut blurred);
+            scene_window_elements(state, renderer, &frame, id, rect.loc, drawing);
+        }
+    }
+
     if let Some(scene) = state.scenes.shown_on_mut(output) {
         elements.extend(outline_elements(renderer, scene));
     }
@@ -618,6 +628,9 @@ pub fn frame_done(state: &mut Wayluck, output: &Output) {
     if state.windows.animations_going(Instant::now()) {
         state.queue_redraw();
     }
+
+    let animations = &state.windows.animations;
+    (state.scenes).take_out_gone(|id| animations.contains_key(&id));
 }
 
 pub struct Border {

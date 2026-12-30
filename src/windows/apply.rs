@@ -47,6 +47,7 @@ pub enum Change {
 pub enum WindowChange {
     Place(SceneId, Rectangle<i32, Logical>),
     Hide,
+    LeaveTo(Rectangle<i32, Logical>),
     /// None: on every workspace.
     Workspace(Option<WorkspaceId>),
     /// Width, colours (0xAARRGGBB: top, right, bottom, left), radius.
@@ -139,7 +140,9 @@ impl Wayluck {
                     WindowChange::Place(scene, _) if !scene_exists(scene) => {
                         return Err("a scene in it is gone");
                     }
-                    WindowChange::Place(_, rect) | WindowChange::StartFrom(rect)
+                    WindowChange::Place(_, rect)
+                    | WindowChange::StartFrom(rect)
+                    | WindowChange::LeaveTo(rect)
                         if rect.size.w <= 0 || rect.size.h <= 0 =>
                     {
                         return Err("a size isn't positive");
@@ -195,7 +198,7 @@ impl Wayluck {
                     }
                     self.windows.decided.insert(id);
                 }
-                WindowChange::Hide => {
+                WindowChange::Hide | WindowChange::LeaveTo(_) => {
                     self.windows.decided.insert(id);
                 }
                 // X has no tiled state to tell.
@@ -255,6 +258,9 @@ impl Wayluck {
                     self.place(id, scene, rect, &changes, now);
                 }
                 Change::Window(id, WindowChange::Hide) => self.hide(id),
+                Change::Window(id, WindowChange::LeaveTo(to)) => {
+                    self.leave_to(id, to, instant(&changes, id), now);
+                }
                 Change::Output(id, OutputChange::Show(scene)) => {
                     if let Some(output) = self.outputs.get(id).cloned() {
                         self.scenes.show(&output, scene);
@@ -312,7 +318,9 @@ impl Wayluck {
         if self.windows.get(id).is_none() {
             return;
         }
-        let start = start_from(changes, id);
+        let leaving =
+            (self.windows.animated_at(id, now)).filter(|_| self.scenes.is_leaving(scene, id));
+        let start = start_from(changes, id).filter(|_| leaving.is_none());
         let instant = instant(changes, id);
         let going =
             (self.windows.animations.get(&id)).is_some_and(|a| a.to == rect && a.at(now).is_some());
@@ -320,7 +328,7 @@ impl Wayluck {
         if going && same_scene && start.is_none() && !instant {
             return;
         }
-        let from = start.or(self.drawn_in(id, scene, now));
+        let from = leaving.or(start).or(self.drawn_in(id, scene, now));
         // On a spring, it goes on at the speed it had
         let speed = (self.windows.animations.get(&id))
             .filter(|_| start.is_none())
@@ -341,6 +349,26 @@ impl Wayluck {
             };
             self.windows.animations.insert(id, animation);
         }
+    }
+
+    fn leave_to(&mut self, id: WindowId, to: Rectangle<i32, Logical>, instant: bool, now: Instant) {
+        let from = (self.windows.placed.get(&id).copied())
+            .and_then(|(scene, _)| self.drawn_in(id, scene, now));
+        let setting = self.windows.animation_for(id).filter(|_| !instant);
+        let (Some(from), Some(setting)) = (from, setting) else {
+            return self.hide(id);
+        };
+        let speed = (self.windows.animations.get(&id)).map_or([0.0; 4], |a| a.speed(now));
+        let animation = Animation {
+            from,
+            to,
+            start: now,
+            motion: Motion::new(setting, speed),
+            ids: Default::default(),
+        };
+        self.scenes.leave(id);
+        self.windows.placed.remove(&id);
+        self.windows.animations.insert(id, animation);
     }
 
     fn hide(&mut self, id: WindowId) {
@@ -380,6 +408,7 @@ impl Wayluck {
             // Told already, or shown first.
             WindowChange::Place(..)
             | WindowChange::Hide
+            | WindowChange::LeaveTo(_)
             | WindowChange::Tiled(_)
             | WindowChange::Instant
             | WindowChange::StartFrom(_) => {}

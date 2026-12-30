@@ -28,12 +28,17 @@ pub struct Scene {
     pub size: Size<i32, Logical>,
     pub outlines: Vec<Outline>,
     pub drawn_outlines: Vec<(Outline, PixelShaderElement)>,
+    leaving: Vec<WindowId>,
     stack: Vec<(WindowId, Point<i32, Logical>)>,
 }
 
 impl Scene {
     pub fn windows(&self) -> impl DoubleEndedIterator<Item = (WindowId, Point<i32, Logical>)> + '_ {
         self.stack.iter().copied()
+    }
+
+    pub fn leaving(&self) -> impl DoubleEndedIterator<Item = WindowId> + '_ {
+        self.leaving.iter().copied()
     }
 }
 
@@ -51,8 +56,8 @@ impl Scenes {
 
     fn remove(&mut self, id: SceneId) {
         if let Some(scene) = self.by_id.remove(&id) {
-            for (window, _) in scene.stack {
-                self.of.remove(&window);
+            for window in scene.stack.iter().map(|(w, _)| w).chain(&scene.leaving) {
+                self.of.remove(window);
             }
         }
         self.shown.retain(|(_, s)| *s != id);
@@ -86,6 +91,32 @@ impl Scenes {
             && let Some(s) = self.by_id.get_mut(&scene)
         {
             s.stack.retain(|(w, _)| *w != window);
+            s.leaving.retain(|w| *w != window);
+        }
+    }
+
+    pub fn leave(&mut self, window: WindowId) {
+        if let Some(scene) = self.of.get(&window)
+            && let Some(s) = self.by_id.get_mut(scene)
+        {
+            s.stack.retain(|(w, _)| *w != window);
+            s.leaving.push(window);
+        }
+    }
+
+    pub fn is_leaving(&self, scene: SceneId, window: WindowId) -> bool {
+        (self.by_id.get(&scene)).is_some_and(|s| s.leaving.contains(&window))
+    }
+
+    pub fn take_out_gone(&mut self, going: impl Fn(WindowId) -> bool) {
+        for scene in self.by_id.values_mut() {
+            scene.leaving.retain(|w| {
+                let stays = going(*w);
+                if !stays {
+                    self.of.remove(w);
+                }
+                stays
+            });
         }
     }
 
