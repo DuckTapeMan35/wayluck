@@ -6,10 +6,11 @@ use super::{
 };
 use crate::{
     Wayluck,
-    entities::{WindowId, WorkspaceId},
+    entities::{OutputId, WindowId, WorkspaceId},
     windows::{self, Change, Kind, WindowChange},
 };
 use smithay::{
+    output::Output,
     reexports::{
         wayland_server::{
             Client, DataInit, Dispatch, DisplayHandle, Resource, WEnum, backend::ClientId,
@@ -19,10 +20,16 @@ use smithay::{
     utils::Rectangle,
     wayland::{compositor::with_states, seat::WaylandFocus, shell::xdg::SurfaceCachedState},
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+
+#[derive(Clone)]
+pub enum FullscreenRequest {
+    On(Option<Output>),
+    Off,
+}
 
 #[derive(Default)]
-struct EarlyFullscreen(Cell<bool>);
+struct EarlyFullscreen(RefCell<Option<FullscreenRequest>>);
 
 #[derive(Default)]
 struct SentHints(Cell<Option<[i32; 4]>>);
@@ -62,15 +69,13 @@ impl Wayluck {
         self.wm_window_hints(id);
         self.wm_window_attention(id);
         let toplevel = self.windows.get(id).and_then(|w| w.toplevel());
-        let early = toplevel.is_some_and(|t| {
+        let early = toplevel.and_then(|t| {
             with_states(t.wl_surface(), |s| {
-                s.data_map
-                    .get::<EarlyFullscreen>()
-                    .is_some_and(|f| f.0.get())
+                s.data_map.get::<EarlyFullscreen>()?.0.borrow().clone()
             })
         });
-        if early {
-            self.wm_fullscreen_request(id, true);
+        if let Some(request @ FullscreenRequest::On(_)) = early {
+            self.wm_fullscreen_request(id, request);
         }
         // Even if its client set up nothing: the window manager hears it's all there is.
         self.wm_told(id);
@@ -284,7 +289,7 @@ impl Wayluck {
         }
     }
 
-    pub fn wm_fullscreen_request(&self, id: WindowId, on: bool) -> bool {
+    pub fn wm_fullscreen_request(&self, id: WindowId, request: FullscreenRequest) -> bool {
         let Some(resource) = self.wm.windows.get(&id) else {
             let toplevel = self.windows.get(id).and_then(|w| w.toplevel());
             let (Some(toplevel), Some(_)) = (toplevel, &self.wm.manager) else {
@@ -292,14 +297,17 @@ impl Wayluck {
             };
             with_states(toplevel.wl_surface(), |s| {
                 s.data_map.insert_if_missing(EarlyFullscreen::default);
-                s.data_map.get::<EarlyFullscreen>().unwrap().0.set(on);
+                let early = s.data_map.get::<EarlyFullscreen>().unwrap();
+                early.0.replace(Some(request));
             });
             return true;
         };
-        if on {
-            resource.fullscreen_request();
-        } else {
-            resource.unfullscreen_request();
+        match request {
+            FullscreenRequest::On(output) => {
+                let on = output.and_then(|o| self.wm.outputs.get(&OutputId::of(&o)?));
+                resource.fullscreen_request(on);
+            }
+            FullscreenRequest::Off => resource.unfullscreen_request(),
         }
         self.wm_told(id);
         true

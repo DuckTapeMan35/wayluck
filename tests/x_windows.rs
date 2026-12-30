@@ -714,3 +714,18 @@ fn xwayland_stops_once_no_x_program_is_left_and_starts_again() {
     wm.window("xagain");
     assert!(session.command("xwayland").starts_with("running"));
 }
+
+#[test]
+fn an_x_menu_covering_monitors_asks_for_the_one_at_its_top_left() {
+    let mut session = Session::start();
+    session.command("add-monitor HEADLESS-2 800 600");
+    let wm = Wm::start(&session);
+    wm.output("HEADLESS-2");
+    let _both = XWindow::open_menu(&session.x_display, "xboth", (0, 0), (2080, 800));
+    let _second = XWindow::open_menu(&session.x_display, "xsecond", (1280, 0), (800, 600));
+    for (title, output) in [("xboth", "HEADLESS-1"), ("xsecond", "HEADLESS-2")] {
+        wm.wait_for(wm.window(title).id, "the fullscreen request", |w| {
+            w.fullscreen_on.as_deref() == Some(output)
+        });
+    }
+}

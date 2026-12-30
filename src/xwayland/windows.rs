@@ -1,6 +1,7 @@
-use crate::{Wayluck, entities::WindowId};
+use crate::{Wayluck, entities::WindowId, wm::FullscreenRequest};
 use smithay::{
     desktop::Window,
+    output::Output,
     xwayland::{X11Surface, xwm::WmWindowProperty},
 };
 use std::sync::Mutex;
@@ -9,8 +10,8 @@ use std::sync::Mutex;
 struct AskedFullscreen(Mutex<bool>);
 
 pub(super) fn associated(state: &mut Wayluck, window: &X11Surface) {
-    let covers = covers_a_monitor(state, window);
-    let managed = (!window.is_override_redirect() || covers) && window.is_mapped();
+    let covered = covered_monitor(state, window);
+    let managed = (!window.is_override_redirect() || covered.is_some()) && window.is_mapped();
     if !managed || state.windows.find_x11(window).is_some() {
         return;
     }
@@ -32,17 +33,28 @@ pub(super) fn associated(state: &mut Wayluck, window: &X11Surface) {
     // Asked by message since it was mapped, or else set in _NET_WM_STATE
     // before (as EWMH allows; smithay reads it at the map request).
     let asked = (window.user_data().get::<AskedFullscreen>()).map(|a| *a.0.lock().unwrap());
-    let fullscreen = window.is_fullscreen() || covers;
+    let fullscreen = window.is_fullscreen() || covered.is_some();
     if let Some(on) = asked.or(fullscreen.then_some(true)) {
-        state.wm_fullscreen_request(id, on);
+        state.wm_fullscreen_request(id, request(on, covered));
     }
 }
 
-pub(super) fn covers_a_monitor(state: &Wayluck, window: &X11Surface) -> bool {
-    let rect = window.geometry();
+fn request(on: bool, output: Option<Output>) -> FullscreenRequest {
+    if on {
+        FullscreenRequest::On(output)
+    } else {
+        FullscreenRequest::Off
+    }
+}
+
+pub(super) fn covered_monitor(state: &Wayluck, window: &X11Surface) -> Option<Output> {
+    let rect = window.last_configure();
+    // Covering several, the one at its top left: it's drawn from there.
     (state.space.outputs())
-        .filter_map(|o| state.space.output_geometry(o))
-        .any(|monitor| rect.contains_rect(monitor))
+        .filter_map(|o| Some((o, state.space.output_geometry(o)?)))
+        .filter(|(_, monitor)| rect.contains_rect(*monitor))
+        .min_by_key(|(_, monitor)| monitor.loc.x - rect.loc.x + monitor.loc.y - rect.loc.y)
+        .map(|(o, _)| o.clone())
 }
 
 pub(super) fn map_request(window: &X11Surface) {
@@ -141,7 +153,7 @@ pub(super) fn activate_request(state: &mut Wayluck, window: &X11Surface) {
 pub(super) fn fullscreen_request(state: &mut Wayluck, window: &X11Surface, on: bool) {
     match state.windows.find_x11(window) {
         Some(id) => {
-            state.wm_fullscreen_request(id, on);
+            state.wm_fullscreen_request(id, request(on, None));
         }
         None => {
             let asked = window.user_data();

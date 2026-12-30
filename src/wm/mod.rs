@@ -10,6 +10,7 @@ pub mod workspace_list;
 pub mod workspaces;
 
 pub use bindings::modifier_bits;
+pub use windows::FullscreenRequest;
 
 use crate::{
     Wayluck,

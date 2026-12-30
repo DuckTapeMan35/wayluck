@@ -26,7 +26,7 @@ impl Wayluck {
 }
 
 pub(super) fn mapped(state: &mut Wayluck, window: X11Surface) {
-    if super::windows::covers_a_monitor(state, &window) {
+    if super::windows::covered_monitor(state, &window).is_some() {
         return;
     }
     tracing::debug!(

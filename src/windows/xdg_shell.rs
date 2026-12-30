@@ -5,9 +5,11 @@ use crate::{
     Wayluck,
     entities::{WindowId, windows::Windows},
     layers, windows,
+    wm::FullscreenRequest,
 };
 use smithay::{
     desktop::Window,
+    output::Output,
     reexports::wayland_server::protocol::{wl_output, wl_seat, wl_surface::WlSurface},
     utils::Serial,
     wayland::shell::xdg::{
@@ -58,13 +60,14 @@ impl XdgShellHandler for Wayluck {
     fn fullscreen_request(
         &mut self,
         surface: ToplevelSurface,
-        _output: Option<wl_output::WlOutput>,
+        output: Option<wl_output::WlOutput>,
     ) {
-        fullscreen_request(self, &surface, true);
+        let output = output.as_ref().and_then(Output::from_resource);
+        fullscreen_request(self, &surface, FullscreenRequest::On(output));
     }
 
     fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
-        fullscreen_request(self, &surface, false);
+        fullscreen_request(self, &surface, FullscreenRequest::Off);
     }
 
     // Popups (menus, tooltips).
@@ -132,9 +135,9 @@ pub fn handle_commit(state: &mut Wayluck, surface: &WlSurface) {
 /// A client asked to be fullscreen (on), or to stop. With no window manager
 /// to ask, the answer is no: a configure with its state as it was. (Not
 /// before its first configure, which waits for the window manager.)
-fn fullscreen_request(state: &mut Wayluck, surface: &ToplevelSurface, on: bool) {
-    let asked =
-        Windows::id_of(surface.wl_surface()).is_some_and(|id| state.wm_fullscreen_request(id, on));
+fn fullscreen_request(state: &mut Wayluck, surface: &ToplevelSurface, request: FullscreenRequest) {
+    let asked = Windows::id_of(surface.wl_surface())
+        .is_some_and(|id| state.wm_fullscreen_request(id, request));
     if !asked && surface.is_initial_configure_sent() {
         surface.send_configure();
     }

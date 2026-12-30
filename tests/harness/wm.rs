@@ -66,6 +66,7 @@ pub struct Heard {
     pub dones: usize,
     pub at_first_done: Option<Box<Heard>>,
     pub closed: bool,
+    pub fullscreen_on: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -567,6 +568,12 @@ impl Client {
         windows.iter().find(|(p, _)| p == proxy).map(|(_, id)| *id)
     }
 
+    fn output_name(&self, proxy: &WayluckWmOutputV1) -> Option<String> {
+        let log = self.log.lock().unwrap();
+        let found = log.outputs.iter().find(|o| o.proxy.as_ref() == Some(proxy));
+        found.map(|o| o.name.clone())
+    }
+
     fn workspace_name(&self, proxy: &WayluckWmWorkspaceV1) -> Option<String> {
         let workspaces = self.workspaces.lock().unwrap();
         let found = workspaces.iter().find(|(_, w)| w == proxy);
@@ -670,6 +677,12 @@ impl Dispatch<WayluckWmWindowV1, ()> for Client {
             }
             _ => None,
         };
+        let output = match &event {
+            Event::FullscreenRequest { output } => {
+                output.as_ref().and_then(|o| client.output_name(o))
+            }
+            _ => None,
+        };
         client.heard(proxy, |heard| match event {
             Event::Title { title } => heard.title = title,
             Event::AppId { app_id } => heard.app_id = app_id,
@@ -680,7 +693,10 @@ impl Dispatch<WayluckWmWindowV1, ()> for Client {
                 max_width,
                 max_height,
             } => heard.size_hints = Some([min_width, min_height, max_width, max_height]),
-            Event::FullscreenRequest => heard.fullscreen_requests.push(true),
+            Event::FullscreenRequest { .. } => {
+                heard.fullscreen_requests.push(true);
+                heard.fullscreen_on = output;
+            }
             Event::UnfullscreenRequest => heard.fullscreen_requests.push(false),
             Event::Destroyed => heard.closed = true,
             Event::Kind { kind } => heard.kind = kind.into_result().ok().map(u32::from),

@@ -1,4 +1,4 @@
-use crate::{Wayluck, entities::WindowId, windows};
+use crate::{Wayluck, entities::WindowId, windows, wm::FullscreenRequest};
 use smithay::{
     output::Output,
     reexports::{
@@ -282,11 +282,12 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, WindowId> for Wayluck {
         use zwlr_foreign_toplevel_handle_v1::Request;
         match request {
             Request::Activate { .. } => state.wm_activate_request(*id),
-            Request::SetFullscreen { .. } => {
-                state.wm_fullscreen_request(*id, true);
+            Request::SetFullscreen { output } => {
+                let output = output.as_ref().and_then(Output::from_resource);
+                state.wm_fullscreen_request(*id, FullscreenRequest::On(output));
             }
             Request::UnsetFullscreen => {
-                state.wm_fullscreen_request(*id, false);
+                state.wm_fullscreen_request(*id, FullscreenRequest::Off);
             }
             // Asking the client, as the window manager would: it may close.
             Request::Close => state.close_window(*id),
