@@ -1,6 +1,3 @@
-//! Input from the backend, passed on to clients: keys to the focused window,
-//! the pointer to whatever is under it.
-
 mod focus;
 mod keyboard;
 mod pointer;

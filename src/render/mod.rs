@@ -136,6 +136,12 @@ where
     }
     elements.extend(x_elements(state, renderer, area.loc, scale));
 
+    if let Some((id, at)) = state.covering(output)
+        && let Some(window) = state.windows.get(id)
+    {
+        elements.extend(window_elements(renderer, window, at, scale, 0, None));
+    }
+
     let shown: Vec<_> = (state.scenes.shown_on(output))
         .map(|scene| scene.windows().rev().collect())
         .unwrap_or_default();

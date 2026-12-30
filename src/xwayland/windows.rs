@@ -1,7 +1,8 @@
 use crate::{Wayluck, entities::WindowId, wm::FullscreenRequest};
 use smithay::{
-    desktop::Window,
+    desktop::{Window, space::SpaceElement},
     output::Output,
+    utils::{Logical, Point, Rectangle},
     xwayland::{X11Surface, xwm::WmWindowProperty},
 };
 use std::sync::Mutex;
@@ -55,6 +56,42 @@ pub(super) fn covered_monitor(state: &Wayluck, window: &X11Surface) -> Option<Ou
         .filter(|(_, monitor)| rect.contains_rect(*monitor))
         .min_by_key(|(_, monitor)| monitor.loc.x - rect.loc.x + monitor.loc.y - rect.loc.y)
         .map(|(o, _)| o.clone())
+}
+
+impl Wayluck {
+    pub fn covering(&self, output: &Output) -> Option<(WindowId, Point<i32, Logical>)> {
+        if self.is_virtual(output) {
+            return None;
+        }
+        let area = self.space.output_geometry(output)?;
+        (self.scenes.shown.iter())
+            .filter(|(o, _)| o != output)
+            .filter_map(|(o, id)| Some((self.space.output_geometry(o)?.loc, self.scenes.get(*id)?)))
+            .flat_map(|(corner, scene)| scene.windows().map(move |(id, at)| (id, corner + at)))
+            .find(|&(id, at)| self.windows.is_fullscreen(id) && self.covers(id, at, area))
+            .map(|(id, at)| (id, at - area.loc))
+    }
+
+    fn covers(&self, id: WindowId, at: Point<i32, Logical>, area: Rectangle<i32, Logical>) -> bool {
+        // Only these keep a size of their own when fullscreen.
+        (self.windows.get(id).and_then(|w| w.x11_surface()))
+            .filter(|x11| x11.is_override_redirect())
+            .is_some_and(|x11| Rectangle::new(at, x11.last_configure().size).contains_rect(area))
+    }
+
+    pub fn shown_under(&self, at: Point<f64, Logical>) -> Option<(&Window, Point<i32, Logical>)> {
+        let output = self.space.output_under(at).next()?;
+        let corner = self.space.output_geometry(output)?.loc;
+        let scene = self.scenes.shown_on(output);
+        let on_it = scene.into_iter().flat_map(|s| s.windows().rev());
+        (self.covering(output).into_iter().chain(on_it)).find_map(|(id, place)| {
+            let window = self.windows.get(id)?;
+            let origin = corner + place - window.geometry().loc;
+            window
+                .is_in_input_region(&(at - origin.to_f64()))
+                .then_some((window, origin))
+        })
+    }
 }
 
 pub(super) fn map_request(window: &X11Surface) {

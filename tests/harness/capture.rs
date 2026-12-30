@@ -56,7 +56,9 @@ pub fn capture_output(session: &Session, frames: usize) -> Receiver<Duration> {
     let file = session.dir().join("capture");
     let (took, heard) = channel();
     std::thread::spawn(move || {
-        capture(stream, &file, frames, |asked, _| took.send(asked).is_ok());
+        capture(stream, &file, 0, frames, |asked, _| {
+            took.send(asked).is_ok()
+        });
     });
     heard
 }
@@ -80,10 +82,14 @@ impl Screenshot {
 
 /// Capture session's first output, once.
 pub fn screenshot(session: &Session) -> Screenshot {
+    screenshot_of(session, 0)
+}
+
+pub fn screenshot_of(session: &Session, output: usize) -> Screenshot {
     let stream = UnixStream::connect(session.dir().join(&session.wayland_display)).unwrap();
     let file = session.dir().join("screenshot");
     let mut shot = None;
-    capture(stream, &file, 1, |_, (width, height)| {
+    capture(stream, &file, output, 1, |_, (width, height)| {
         let pixels = std::fs::read(&file).unwrap();
         shot = Some(Screenshot {
             width,
@@ -102,13 +108,18 @@ pub fn screenshot(session: &Session) -> Screenshot {
 fn capture(
     stream: UnixStream,
     file: &Path,
+    output: usize,
     frames: usize,
     mut each: impl FnMut(Duration, (i32, i32)) -> bool,
 ) {
     let conn = Connection::from_socket(stream).unwrap();
     let (globals, mut queue) = registry_queue_init::<Capturer>(&conn).unwrap();
     let qh = queue.handle();
-    let output: WlOutput = globals.bind(&qh, 1..=4, ()).unwrap();
+    let outputs = globals.contents().clone_list();
+    let nth = (outputs.iter())
+        .filter(|g| g.interface == "wl_output")
+        .nth(output);
+    let output: WlOutput = globals.registry().bind(nth.unwrap().name, 4, &qh, ());
     let shm: WlShm = globals.bind(&qh, 1..=1, ()).unwrap();
     let sources: ExtOutputImageCaptureSourceManagerV1 = globals.bind(&qh, 1..=1, ()).unwrap();
     let manager: ExtImageCopyCaptureManagerV1 = globals.bind(&qh, 1..=1, ()).unwrap();

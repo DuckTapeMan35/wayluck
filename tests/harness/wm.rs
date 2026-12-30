@@ -67,6 +67,7 @@ pub struct Heard {
     pub at_first_done: Option<Box<Heard>>,
     pub closed: bool,
     pub fullscreen_on: Option<String>,
+    pub hovered: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -371,6 +372,11 @@ impl Wm {
         self.send(|tx| {
             self.proxy(id).start_from(tx, 0, 0, 10, 10);
         });
+    }
+
+    pub fn show_nothing_on(&self, output: &str) {
+        let output = self.output(output).proxy.unwrap();
+        self.send(|tx| output.show(tx, None));
     }
 
     pub fn fullscreen(&self, id: u32, on: bool) {
@@ -698,6 +704,8 @@ impl Dispatch<WayluckWmWindowV1, ()> for Client {
                 heard.fullscreen_on = output;
             }
             Event::UnfullscreenRequest => heard.fullscreen_requests.push(false),
+            Event::PointerEnter => heard.hovered = true,
+            Event::PointerLeave => heard.hovered = false,
             Event::Destroyed => heard.closed = true,
             Event::Kind { kind } => heard.kind = kind.into_result().ok().map(u32::from),
             Event::Hints { hints } => heard.hints = hints.into_result().ok().map(|h| h.bits()),

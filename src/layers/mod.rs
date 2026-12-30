@@ -1,7 +1,3 @@
-//! What the rest of wayluck asks about layer surfaces (bars, wallpapers):
-//! the room they leave windows, and under the pointer,
-//! and when one has the keyboard instead of the focused window
-
 pub mod look;
 pub mod shell;
 
@@ -75,9 +71,10 @@ impl Wayluck {
 
     /// The layers on one side of the windows on output, front first.
     pub fn layers(&self, output: &Output, side: Side) -> &'static [Layer] {
-        // A fullscreen window in the scene it shows.
+        // A fullscreen window in the scene it shows, or covering it from another.
         let fullscreen = (self.scenes.shown_on(output))
-            .is_some_and(|s| s.windows().any(|(id, _)| self.windows.is_fullscreen(id)));
+            .is_some_and(|s| s.windows().any(|(id, _)| self.windows.is_fullscreen(id)))
+            || self.covering(output).is_some();
         match (side, fullscreen) {
             (Side::Above, false) => &ABOVE,
             (Side::Below, false) => &BELOW,
@@ -143,8 +140,7 @@ impl Wayluck {
     pub fn layer_clicked(&mut self, at: Point<f64, Logical>) -> bool {
         let below = || {
             // Wallpapers and the like only where no window is.
-            self.space
-                .element_under(at)
+            self.shown_under(at)
                 .is_none()
                 .then(|| self.layer_at(Side::Below, at))
                 .flatten()

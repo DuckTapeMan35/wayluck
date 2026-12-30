@@ -333,3 +333,21 @@ fn a_window_draws_at_its_monitors_scale() {
         "the window to be asked for 1.25",
     );
 }
+
+#[test]
+fn past_its_monitors_edge_a_window_has_no_pointer() {
+    let mut session = Session::start();
+    session.command("add-monitor HEADLESS-2 800 600");
+    let wm = Wm::start(&session);
+    let _window = Window::open(&session, 0xff00ff00);
+    let id = wm.window("victim").id;
+    wm.place(id, (1100, 0, 400, 300), true, None);
+    wait_for(
+        || (session.window("victim").0 == 1100).then_some(()),
+        "it placed",
+    );
+    session.point(1200, 100);
+    wm.wait_for(id, "the pointer over it", |w| w.hovered);
+    session.point(1300, 100);
+    wm.wait_for(id, "the pointer off it", |w| !w.hovered);
+}

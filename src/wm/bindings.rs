@@ -137,16 +137,16 @@ impl Wayluck {
         let Some(seat) = &self.wm.seat else {
             return;
         };
+        // What it's over first, so the position is heard knowing it.
+        if over != self.wm.hovered {
+            if let Some(r) = self.wm.hovered.and_then(|id| self.wm.windows.get(&id)) {
+                r.pointer_leave();
+            }
+            if let Some(r) = over.and_then(|id| self.wm.windows.get(&id)) {
+                r.pointer_enter();
+            }
+        }
         seat.pointer_position(at.x.floor() as i32, at.y.floor() as i32);
-        if over == self.wm.hovered {
-            return;
-        }
-        if let Some(r) = self.wm.hovered.and_then(|id| self.wm.windows.get(&id)) {
-            r.pointer_leave();
-        }
-        if let Some(r) = over.and_then(|id| self.wm.windows.get(&id)) {
-            r.pointer_enter();
-        }
         self.wm.hovered = over;
     }
 }

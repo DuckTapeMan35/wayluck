@@ -1,5 +1,7 @@
 mod harness;
-use harness::{PATIENCE, Session, wait_for, wayland, wm, wm::Wm, x::XWindow};
+use harness::{
+    PATIENCE, Session, capture::screenshot_of, wait_for, wayland, wm, wm::Wm, x::XWindow,
+};
 use std::{
     os::{
         linux::net::SocketAddrExt,
@@ -728,4 +730,32 @@ fn an_x_menu_covering_monitors_asks_for_the_one_at_its_top_left() {
             w.fullscreen_on.as_deref() == Some(output)
         });
     }
+}
+
+#[test]
+fn a_fullscreen_x_menu_covering_monitors_is_on_all_of_them() {
+    let mut session = Session::start();
+    session.command("add-monitor HEADLESS-2 800 600");
+    let wm = Wm::start(&session);
+    wm.show_nothing_on("HEADLESS-2");
+    let _cover = XWindow::open_menu(&session.x_display, "xcover", (0, 0), (2080, 800));
+    let id = wm.window("xcover").id;
+    wm.place(id, (0, 0, 1280, 800), true, None);
+    wm.fullscreen(id, true);
+    for (output, (x, y)) in [(0, (1200, 700)), (1, (0, 0)), (1, (799, 599))] {
+        wait_for(
+            || (screenshot_of(&session, output).at(x, y) == 0x3366cc).then_some(()),
+            "it on every monitor",
+        );
+    }
+    session.point(1500, 300);
+    wm.wait_for(id, "the pointer over it", |w| w.hovered);
+
+    wm.fullscreen(id, false);
+    wait_for(
+        || (screenshot_of(&session, 1).at(400, 300) != 0x3366cc).then_some(()),
+        "it only where it's placed",
+    );
+    session.point(1510, 300);
+    wm.wait_for(id, "the pointer over nothing", |w| !w.hovered);
 }

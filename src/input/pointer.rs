@@ -1,7 +1,3 @@
-//! The pointer: to whatever is under it, unless the window manager is
-//! dragging. Until a window manager decides focus, a click focuses (and
-//! raises) the window under the pointer.
-
 use crate::{
     Wayluck,
     entities::{WindowId, windows::Windows},
@@ -193,7 +189,7 @@ impl Wayluck {
         if let Some(hit) = self.x_dock_under(at) {
             return Some(hit);
         }
-        let in_window = self.space.element_under(at).and_then(|(window, origin)| {
+        let in_window = self.shown_under(at).and_then(|(window, origin)| {
             window
                 .surface_under(at - origin.to_f64(), WindowSurfaceType::ALL)
                 .map(|(surface, offset)| (surface, (offset + origin).to_f64()))
@@ -210,7 +206,7 @@ impl Wayluck {
         if above {
             return None;
         }
-        let (window, _) = self.space.element_under(at)?;
+        let (window, _) = self.shown_under(at)?;
         Windows::id_of(&*window.wl_surface()?)
     }
 }
