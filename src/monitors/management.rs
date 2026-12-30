@@ -1,4 +1,10 @@
-use crate::{Wayluck, entities::OutputId};
+use crate::{
+    Wayluck,
+    entities::{
+        OutputId,
+        outputs::{Modes, set_only_mode},
+    },
+};
 use smithay::{
     output::{Mode, Output, Scale},
     reexports::{
@@ -36,7 +42,7 @@ struct Change {
 #[derive(Clone, PartialEq)]
 struct Shown {
     modes: Vec<Mode>,
-    preferred: Option<Mode>,
+    preferred: Mode,
     mode: Option<Mode>,
     position: Point<i32, Logical>,
     transform: Transform,
@@ -45,11 +51,11 @@ struct Shown {
 }
 
 impl Shown {
-    fn of(output: &Output, enabled: bool) -> Shown {
+    fn of(output: &Output, modes: &Modes, enabled: bool) -> Shown {
         Shown {
             enabled,
-            modes: output.modes(),
-            preferred: output.preferred_mode(),
+            modes: modes.all.clone(),
+            preferred: modes.preferred,
             mode: output.current_mode(),
             position: output.current_location(),
             transform: output.current_transform(),
@@ -115,7 +121,8 @@ impl Wayluck {
         let shown: Vec<_> = (outputs.monitor_ids())
             .filter_map(|id| {
                 let output = outputs.get(id)?;
-                Some((output.clone(), Shown::of(output, outputs.is_enabled(id))))
+                let shown = Shown::of(output, outputs.modes.get(&id)?, outputs.is_enabled(id));
+                Some((output.clone(), shown))
             })
             .collect();
         let management = &mut self.output_management;
@@ -168,7 +175,8 @@ impl Wayluck {
                 continue;
             };
             let wanted = head.data::<HeadWanted>()?.wanted.lock().unwrap();
-            let change = change(output, &wanted, self.set_mode.is_some())?;
+            let modes = &self.outputs.modes.get(&OutputId::of(output)?)?.all;
+            let change = change(output, modes, &wanted, self.set_mode.is_some())?;
             plan.enabled.push((output.clone(), change));
         }
         Some(plan)
@@ -201,6 +209,7 @@ impl Wayluck {
             false => Scale::Fractional(change.scale),
         };
         let mode = Some(change.mode);
+        set_only_mode(output, change.mode);
         output.change_current_state(mode, Some(change.transform), Some(scale), None);
         tracing::info!(
             "{}: {}x{} at {} mHz, at {:?}, {:?}, scale {}",
@@ -252,18 +261,18 @@ impl Wayluck {
     }
 }
 
-fn change(output: &Output, wanted: &Wanted, modes_set: bool) -> Option<Change> {
+fn change(output: &Output, modes: &[Mode], wanted: &Wanted, modes_set: bool) -> Option<Change> {
     let current = output.current_mode()?;
     let mode = match (wanted.mode, wanted.custom) {
         (Some(mode), _) => mode,
         // Only one it has: at that refresh rate, or the fastest.
-        (None, Some((w, h, refresh))) => (output.modes().into_iter())
+        (None, Some((w, h, refresh))) => (modes.iter().copied())
             .filter(|m| (m.size.w, m.size.h) == (w, h))
             .filter(|m| refresh == 0 || m.refresh == refresh)
             .max_by_key(|m| m.refresh)?,
         (None, None) => current,
     };
-    if mode != current && !(modes_set && output.modes().contains(&mode)) {
+    if mode != current && !(modes_set && modes.contains(&mode)) {
         return None;
     }
     // Adaptive sync isn't done.
@@ -398,7 +407,7 @@ impl Head {
             self.head.mode(&resource);
             resource.size(mode.size.w, mode.size.h);
             resource.refresh(mode.refresh);
-            if now.preferred == Some(mode) {
+            if now.preferred == mode {
                 resource.preferred();
             }
             self.modes.push((mode, resource));

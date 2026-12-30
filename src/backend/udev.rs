@@ -397,9 +397,6 @@ fn show(
         u.drm.cursor_size(),
         Some(gbm),
     )?;
-    for &mode in info.modes() {
-        output.add_mode(Mode::from(mode));
-    }
     u.screens.push(Screen {
         connector: info.handle(),
         crtc,
@@ -410,7 +407,8 @@ fn show(
         modes: info.modes().to_vec(),
     });
     drop(u);
-    OutputId::spawn_monitor(state, output, Mode::from(mode), Transform::Normal);
+    let modes = info.modes().iter().map(|&m| Mode::from(m)).collect();
+    OutputId::spawn_monitor(state, output, modes, Mode::from(mode), Transform::Normal);
     Ok(())
 }
 

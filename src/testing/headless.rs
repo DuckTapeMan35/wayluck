@@ -51,7 +51,7 @@ pub fn init(
     add_monitor(state, "HEADLESS-1", SIZE);
 
     // Any of a monitor's modes: its buffer is made again, at that size.
-    state.set_mode = Some(Box::new(|output, mode| output.modes().contains(&mode)));
+    state.set_mode = Some(Box::new(|_, _| true));
 
     // Frames are drawn when something changed (Wayluck::queue_redraw): on
     // every monitor, each into a buffer of its own, made the first time.
@@ -131,15 +131,10 @@ pub fn add_monitor(state: &mut Wayluck, name: &str, size: (i32, i32)) {
             serial_number: String::new(),
         },
     );
-    for other in MODES {
-        output.add_mode(Mode {
-            size: other.into(),
-            refresh: REFRESH,
-        });
-    }
-    let mode = Mode {
+    let mode = |size: (i32, i32)| Mode {
         size: size.into(),
         refresh: REFRESH,
     };
-    OutputId::spawn_monitor(state, output, mode, Transform::Normal);
+    let modes = MODES.into_iter().map(mode).collect();
+    OutputId::spawn_monitor(state, output, modes, mode(size), Transform::Normal);
 }

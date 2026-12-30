@@ -13,6 +13,11 @@ pub struct Virtual {
     pub pacer: Option<RegistrationToken>,
 }
 
+pub struct Modes {
+    pub all: Vec<Mode>,
+    pub preferred: Mode,
+}
+
 #[derive(Default)]
 pub struct Outputs {
     by_id: HashMap<OutputId, Output>,
@@ -22,6 +27,7 @@ pub struct Outputs {
     pub virtuals: HashMap<OutputId, Virtual>,
     pub came_or_went: Vec<(Output, bool)>,
     pub rearranged: bool,
+    pub modes: HashMap<OutputId, Modes>,
 }
 
 impl Outputs {
@@ -37,6 +43,7 @@ impl Outputs {
         self.globals.remove(&id);
         self.placed.remove(&id);
         self.virtuals.remove(&id);
+        self.modes.remove(&id);
         self.by_id.remove(&id)
     }
 
@@ -77,12 +84,21 @@ impl OutputId {
     pub fn spawn_monitor(
         state: &mut Wayluck,
         output: Output,
+        modes: Vec<Mode>,
         mode: Mode,
         transform: Transform,
     ) -> OutputId {
+        set_only_mode(&output, mode);
         output.change_current_state(Some(mode), Some(transform), None, None);
-        output.set_preferred(mode);
         let id = OutputId::new_output(state, &output);
+        let mut all = Vec::new();
+        for m in modes.into_iter().chain([mode]) {
+            if !all.contains(&m) {
+                all.push(m);
+            }
+        }
+        let preferred = mode;
+        state.outputs.modes.insert(id, Modes { all, preferred });
         tracing::info!(
             "{}: {}x{} at {} mHz",
             output.name(),
@@ -174,6 +190,14 @@ impl OutputId {
         }
         tracing::info!("{}: gone", output.name());
     }
+}
+
+pub fn set_only_mode(output: &Output, mode: Mode) {
+    // Clients hear of no other: some take the last they hear of for this one.
+    for other in output.modes().into_iter().filter(|m| *m != mode) {
+        output.delete_mode(other);
+    }
+    output.set_preferred(mode);
 }
 
 impl Wayluck {

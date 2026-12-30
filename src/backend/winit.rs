@@ -2,7 +2,10 @@ use crate::{
     Wayluck,
     capture::image_capture::{self, DmabufTarget},
     capture::screencopy,
-    entities::OutputId,
+    entities::{
+        OutputId,
+        outputs::{Modes, set_only_mode},
+    },
     render,
 };
 use smithay::{
@@ -79,7 +82,13 @@ fn spawn_output(state: &mut Wayluck, backend: &WinitGraphicsBackend<GlesRenderer
         },
     );
     // Flipped180: what winit's GL surface needs to come out the right way up.
-    OutputId::spawn_monitor(state, output.clone(), mode, Transform::Flipped180);
+    OutputId::spawn_monitor(
+        state,
+        output.clone(),
+        vec![mode],
+        mode,
+        Transform::Flipped180,
+    );
     output
 }
 
@@ -97,12 +106,13 @@ impl Window {
             size,
             refresh: refresh_of(&self.backend.borrow()),
         };
-        if let Some(old) = self.output.current_mode() {
-            self.output.delete_mode(old);
-        }
+        set_only_mode(&self.output, mode);
         self.output
             .change_current_state(Some(mode), None, None, None);
-        self.output.set_preferred(mode);
+        if let Some(id) = OutputId::of(&self.output) {
+            let (all, preferred) = (vec![mode], mode);
+            state.outputs.modes.insert(id, Modes { all, preferred });
+        }
         state.monitors_rearranged();
     }
 

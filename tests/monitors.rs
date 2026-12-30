@@ -351,3 +351,30 @@ fn past_its_monitors_edge_a_window_has_no_pointer() {
     session.point(1300, 100);
     wm.wait_for(id, "the pointer off it", |w| !w.hovered);
 }
+
+#[test]
+fn a_window_hears_of_no_mode_but_the_one_shown() {
+    let session = Session::start();
+    let _wm = Wm::start(&session);
+    let before = Window::open(&session, 0xff00ff00);
+    assert_eq!(before.seen().modes, [(1280, 800)]);
+    let tool = OutputManager::open(&session);
+    let smaller = Wanted {
+        mode: Some((1024, 768)),
+        ..Default::default()
+    };
+    assert_eq!(tool.apply(&[("HEADLESS-1", smaller)]), "succeeded");
+    wait_for(
+        || (before.seen().modes == [(1280, 800), (1024, 768)]).then_some(()),
+        "the new mode",
+    );
+    let after = Window::open(&session, 0xff00ff00);
+    assert_eq!(after.seen().modes, [(1024, 768)]);
+    // The tool can still go back.
+    let head = tool.head("HEADLESS-1");
+    assert!(
+        head.modes
+            .iter()
+            .any(|m| m.size == (1280, 800) && m.preferred)
+    );
+}

@@ -65,6 +65,7 @@ pub struct Seen {
     pub buttons: Vec<(u32, bool)>,
     pub close_requests: usize,
     pub scale: Option<u32>,
+    pub modes: Vec<(i32, i32)>,
 }
 
 pub struct Window {
@@ -515,8 +516,14 @@ impl Dispatch<WlOutput, ()> for Client {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_output::Event::Name { name } = event {
-            client.outputs.lock().unwrap().push((name, output.clone()));
+        match event {
+            wl_output::Event::Name { name } => {
+                client.outputs.lock().unwrap().push((name, output.clone()));
+            }
+            wl_output::Event::Mode { width, height, .. } => {
+                client.seen.lock().unwrap().modes.push((width, height));
+            }
+            _ => {}
         }
     }
 }
