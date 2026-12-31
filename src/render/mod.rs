@@ -9,7 +9,7 @@ pub mod text;
 
 use crate::{
     Wayluck,
-    entities::{LayerId, WindowId, scenes::Scene},
+    entities::{LayerId, WindowId},
     layers::{Side, look::Look},
     surfaces::{
         background_effect::{blur_region, surface_blur_region},
@@ -166,9 +166,6 @@ where
         }
     }
 
-    if let Some(scene) = state.scenes.shown_on_mut(output) {
-        elements.extend(outline_elements(renderer, scene));
-    }
     if let Some(scene) = state.scenes.on(output) {
         elements.extend(outlines::elements(
             renderer,
@@ -462,52 +459,6 @@ where
         *ids = kept;
     }
     elements
-}
-
-fn outline_elements<R: AsGles>(renderer: &mut R, scene: &mut Scene) -> Vec<Element<R>> {
-    let drawn: Vec<_> = scene
-        .outlines
-        .iter()
-        .filter_map(|o| Some((*o, o.drawn()?)))
-        .collect();
-    let Some(program) = Shaders::get(renderer)
-        .map(|s| s.border)
-        .filter(|_| !drawn.is_empty())
-    else {
-        scene.drawn_outlines.clear();
-        return Vec::new();
-    };
-    scene.drawn_outlines.truncate(drawn.len());
-    let mut elements = Vec::new();
-    for (i, (outline, (area, uniforms))) in drawn.into_iter().enumerate() {
-        match scene.drawn_outlines.get_mut(i) {
-            // As it was last drawn: unchanged, to the damage tracker too.
-            Some((last, shader)) if *last == outline => {
-                elements.push(shader.clone());
-            }
-            Some((last, shader)) => {
-                shader.resize(area, None);
-                shader.update_uniforms(uniforms);
-                *last = outline;
-                elements.push(shader.clone());
-            }
-            None => {
-                let shader = PixelShaderElement::new(
-                    program.clone(),
-                    area,
-                    None,
-                    1.0,
-                    uniforms,
-                    Kind::Unspecified,
-                );
-                scene.drawn_outlines.push((outline, shader.clone()));
-                elements.push(shader);
-            }
-        }
-    }
-    (elements.into_iter().rev())
-        .map(|shader| Element::Shader(ShaderElement(shader)))
-        .collect()
 }
 
 struct Blurred {

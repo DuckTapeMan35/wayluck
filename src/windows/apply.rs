@@ -13,7 +13,6 @@ use crate::{
     render::{
         Border,
         blur::{Mode, Strength},
-        rounded::Outline,
         shadow::{Shadow, Spec},
     },
     wm::protocol::{
@@ -65,8 +64,6 @@ pub enum WindowChange {
 
 pub enum SceneChange {
     Size(Size<i32, Logical>),
-    Outlines,
-    Outline(Outline),
 }
 
 pub enum OutputChange {
@@ -314,9 +311,8 @@ impl Wayluck {
         for change in changes {
             match change {
                 Change::Window(id, change) => self.show_window(id, change),
-                Change::Scene(id, change) => self.show_scene(id, change),
                 Change::Outline(id, change) => self.outlines.change(id, change),
-                Change::Output(..) => {}
+                Change::Scene(..) | Change::Output(..) => {}
                 Change::Layer(id, change) => {
                     if self.entities.exists(id.into()) {
                         self.layers.looks.entry(id).or_default().change(change);
@@ -448,14 +444,6 @@ impl Wayluck {
             | WindowChange::Tiled(_)
             | WindowChange::Instant
             | WindowChange::StartFrom(_) => {}
-        }
-    }
-
-    fn show_scene(&mut self, id: SceneId, change: SceneChange) {
-        match change {
-            SceneChange::Outlines => self.scenes.clear_outlines(id),
-            SceneChange::Outline(outline) => self.scenes.add_outline(id, outline),
-            SceneChange::Size(_) => {} // shown first
         }
     }
 

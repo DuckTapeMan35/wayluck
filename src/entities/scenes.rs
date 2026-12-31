@@ -1,10 +1,8 @@
 use crate::{
     Wayluck,
     entities::{SceneId, WindowId},
-    render::rounded::Outline,
 };
 use smithay::{
-    backend::renderer::gles::element::PixelShaderElement,
     output::Output,
     utils::{Logical, Point, Size},
 };
@@ -26,8 +24,6 @@ impl SceneId {
 #[derive(Default)]
 pub struct Scene {
     pub size: Size<i32, Logical>,
-    pub outlines: Vec<Outline>,
-    pub drawn_outlines: Vec<(Outline, PixelShaderElement)>,
     leaving: Vec<WindowId>,
     stack: Vec<(WindowId, Point<i32, Logical>)>,
 }
@@ -138,18 +134,6 @@ impl Scenes {
         }
     }
 
-    pub fn clear_outlines(&mut self, scene: SceneId) {
-        if let Some(s) = self.by_id.get_mut(&scene) {
-            s.outlines.clear();
-        }
-    }
-
-    pub fn add_outline(&mut self, scene: SceneId, outline: Outline) {
-        if let Some(s) = self.by_id.get_mut(&scene) {
-            s.outlines.push(outline);
-        }
-    }
-
     pub fn show(&mut self, output: &Output, scene: Option<SceneId>) {
         self.shown.retain(|(o, _)| o != output);
         if let Some(scene) = scene.filter(|s| self.exists(*s)) {
@@ -164,10 +148,6 @@ impl Scenes {
 
     pub fn shown_on(&self, output: &Output) -> Option<&Scene> {
         self.by_id.get(&self.on(output)?)
-    }
-
-    pub fn shown_on_mut(&mut self, output: &Output) -> Option<&mut Scene> {
-        self.by_id.get_mut(&self.on(output)?)
     }
 
     pub fn show_nothing(&mut self) {

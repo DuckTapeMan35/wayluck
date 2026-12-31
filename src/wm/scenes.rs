@@ -5,7 +5,6 @@ use super::{
 use crate::{
     Wayluck,
     entities::{SceneId, WindowId},
-    render::{argb, rounded::Outline},
     windows::{Change, SceneChange},
 };
 use smithay::{
@@ -105,30 +104,6 @@ impl Dispatch<WayluckWmSceneV1, SceneId> for Wayluck {
                 width,
                 height,
             } => (transaction, SceneChange::Size((width, height).into())),
-            Request::Outlines { transaction } => (transaction, SceneChange::Outlines),
-            Request::Outline {
-                transaction,
-                x,
-                y,
-                width,
-                height,
-                clip_x,
-                clip_y,
-                clip_width,
-                clip_height,
-                line_width,
-                color,
-                radius,
-            } => {
-                let outline = Outline {
-                    rect: Rectangle::new((x, y).into(), (width, height).into()),
-                    clip: Rectangle::new((clip_x, clip_y).into(), (clip_width, clip_height).into()),
-                    width: line_width,
-                    color: argb(color).components(),
-                    radius,
-                };
-                (transaction, SceneChange::Outline(outline))
-            }
         };
         add(&transaction, Change::Scene(id, change));
     }
