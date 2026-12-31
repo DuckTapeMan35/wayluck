@@ -6,8 +6,8 @@ use super::{
 use crate::{
     Wayluck,
     entities::{
-        EffectsId, Entity, LayerId, OutputId, SceneId, SeatId, WindowId, WindowManagerId,
-        WorkspaceId, workspaces::WorkspaceChange,
+        EffectsId, Entity, LayerId, OutlineId, OutputId, SceneId, SeatId, WindowId,
+        WindowManagerId, WorkspaceId, outlines::OutlineChange, workspaces::WorkspaceChange,
     },
     layers::look::LookChange,
     render::{
@@ -36,6 +36,7 @@ use std::{
 pub enum Change {
     Window(WindowId, WindowChange),
     Scene(SceneId, SceneChange),
+    Outline(OutlineId, OutlineChange),
     Output(OutputId, OutputChange),
     Layer(LayerId, LookChange),
     Workspace(WorkspaceId, WorkspaceChange),
@@ -96,6 +97,7 @@ impl Change {
         match *self {
             Change::Window(id, _) => id.into(),
             Change::Scene(id, _) => id.into(),
+            Change::Outline(id, _) => id.into(),
             Change::Output(id, _) => id.into(),
             Change::Layer(id, _) => id.into(),
             Change::Workspace(id, _) => id.into(),
@@ -160,6 +162,17 @@ impl Wayluck {
                 if !scene_exists(id) =>
             {
                 return Err("a scene in it is gone");
+            }
+            Change::Outline(id, _) if !self.entities.exists((*id).into()) => {
+                return Err("an outline in it is gone");
+            }
+            Change::Outline(_, OutlineChange::Place(scene, _)) if !scene_exists(scene) => {
+                return Err("a scene in it is gone");
+            }
+            Change::Outline(_, OutlineChange::Place(_, rect))
+                if rect.size.w <= 0 || rect.size.h <= 0 =>
+            {
+                return Err("a size isn't positive");
             }
             Change::Workspace(id, _) if !self.workspaces.exists(*id) => {
                 return Err("a workspace in it is gone");
@@ -286,6 +299,7 @@ impl Wayluck {
             match change {
                 Change::Window(id, change) => self.show_window(id, change),
                 Change::Scene(id, change) => self.show_scene(id, change),
+                Change::Outline(id, change) => self.outlines.change(id, change),
                 Change::Output(..) => {}
                 Change::Layer(id, change) => {
                     if self.entities.exists(id.into()) {

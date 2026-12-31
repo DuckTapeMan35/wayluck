@@ -4,8 +4,8 @@ use crate::{
     capture::screencopy,
     clipboard::DragIcon,
     entities::{
-        EffectsId, Entities, SceneId, SeatId, layers::Layers, outputs::Outputs, scenes::Scenes,
-        windows::Windows, workspaces::Workspaces, x_placed::XPlaced,
+        EffectsId, Entities, SceneId, SeatId, layers::Layers, outlines::Outlines, outputs::Outputs,
+        scenes::Scenes, windows::Windows, workspaces::Workspaces, x_placed::XPlaced,
     },
     monitors::management::OutputManagement,
     render::cursor::Cursor,
@@ -97,6 +97,7 @@ pub struct Wayluck {
     pub windows: Windows,
     /// Where windows are: in scenes, shown on outputs.
     pub scenes: Scenes,
+    pub outlines: Outlines,
     pub workspaces: Workspaces,
     /// wayluck's own scene, shown when there's no window manager.
     pub own_scene: SceneId,
@@ -261,6 +262,7 @@ impl Wayluck {
             seat,
             windows: Windows::default(),
             scenes,
+            outlines: Default::default(),
             workspaces: Default::default(),
             own_scene,
             seat_id,

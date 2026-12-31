@@ -1,5 +1,6 @@
 pub mod blur;
 pub mod cursor;
+pub mod outlines;
 pub mod resized;
 pub mod rounded;
 pub mod shaders;
@@ -167,6 +168,9 @@ where
 
     if let Some(scene) = state.scenes.shown_on_mut(output) {
         elements.extend(outline_elements(renderer, scene));
+    }
+    if let Some(scene) = state.scenes.on(output) {
+        elements.extend(outlines::elements(renderer, &mut state.outlines, scene));
     }
 
     if let Some(from) = &layers_from {

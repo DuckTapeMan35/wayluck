@@ -34,6 +34,7 @@ use protocol::{
     wayluck_wm_effects_v1::{self, WayluckWmEffectsV1},
     wayluck_wm_layer_v1::{self, WayluckWmLayerV1},
     wayluck_wm_manager_v1::{self, WayluckWmManagerV1},
+    wayluck_wm_outline_v1::{self, WayluckWmOutlineV1},
     wayluck_wm_output_v1::{self, WayluckWmOutputV1},
     wayluck_wm_scene_v1::{self, WayluckWmSceneV1},
     wayluck_wm_seat_v1::{self, WayluckWmSeatV1},
@@ -366,6 +367,22 @@ impl Wm {
                 tx.instant();
             }
         });
+    }
+
+    pub fn outline(&self) -> WayluckWmOutlineV1 {
+        self.manager.outline(&self.qh, ())
+    }
+
+    pub fn place_outline(&self, outline: &WayluckWmOutlineV1, (x, y, w, h): (i32, i32, i32, i32)) {
+        self.send(|tx| outline.place(tx, &self.scene, x, y, w, h));
+    }
+
+    pub fn change_outline(&self, change: impl FnOnce(&WayluckWmTransactionV1)) {
+        self.send(change);
+    }
+
+    pub fn flush(&self) {
+        self.conn.flush().unwrap();
     }
 
     pub fn leave_to(&self, id: u32, (x, y, w, h): (i32, i32, i32, i32)) {
@@ -826,6 +843,18 @@ impl Dispatch<WayluckWmSceneV1, ()> for Client {
         _: &mut Self,
         _: &WayluckWmSceneV1,
         _: wayluck_wm_scene_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<WayluckWmOutlineV1, ()> for Client {
+    fn event(
+        _: &mut Self,
+        _: &WayluckWmOutlineV1,
+        _: wayluck_wm_outline_v1::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,

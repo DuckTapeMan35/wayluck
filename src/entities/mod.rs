@@ -1,4 +1,5 @@
 pub mod layers;
+pub mod outlines;
 pub mod outputs;
 pub mod scenes;
 pub mod window_manager;
@@ -85,6 +86,7 @@ kinds! {
     XDock(XDockId),
     Workspace(WorkspaceId),
     Scene(SceneId),
+    Outline(OutlineId),
     WindowManager(WindowManagerId),
     Seat(SeatId),
     Effects(EffectsId),

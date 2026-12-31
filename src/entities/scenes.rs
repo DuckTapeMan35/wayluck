@@ -157,14 +157,17 @@ impl Scenes {
         }
     }
 
-    pub fn shown_on(&self, output: &Output) -> Option<&Scene> {
+    pub fn on(&self, output: &Output) -> Option<SceneId> {
         let (_, id) = self.shown.iter().find(|(o, _)| o == output)?;
-        self.by_id.get(id)
+        Some(*id)
+    }
+
+    pub fn shown_on(&self, output: &Output) -> Option<&Scene> {
+        self.by_id.get(&self.on(output)?)
     }
 
     pub fn shown_on_mut(&mut self, output: &Output) -> Option<&mut Scene> {
-        let (_, id) = self.shown.iter().find(|(o, _)| o == output)?;
-        self.by_id.get_mut(id)
+        self.by_id.get_mut(&self.on(output)?)
     }
 
     pub fn show_nothing(&mut self) {

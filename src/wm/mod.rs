@@ -1,5 +1,6 @@
 mod bindings;
 mod layers;
+mod outlines;
 mod outputs;
 pub mod protocol;
 pub mod scenes;
@@ -15,8 +16,8 @@ pub use windows::FullscreenRequest;
 use crate::{
     Wayluck,
     entities::{
-        EffectsId, Entity, LayerId, OutputId, SceneId, SeatId, WindowId, WindowManagerId,
-        WorkspaceId, windows::Windows,
+        EffectsId, Entity, LayerId, OutlineId, OutputId, SceneId, SeatId, WindowId,
+        WindowManagerId, WorkspaceId, windows::Windows,
     },
     render::blur::Strength,
     windows::{Change, EffectsChange, ManagerChange, SeatChange},
@@ -135,6 +136,13 @@ impl Dispatch<WayluckWmManagerV1, ()> for Wayluck {
                 data_init.init(id, scene);
                 if state.wm.manager.as_ref() == Some(manager) {
                     state.wm.owned.push(scene.into());
+                }
+            }
+            wayluck_wm_manager_v1::Request::Outline { id } => {
+                let outline = OutlineId::spawn(state);
+                data_init.init(id, outline);
+                if state.wm.manager.as_ref() == Some(manager) {
+                    state.wm.owned.push(outline.into());
                 }
             }
             wayluck_wm_manager_v1::Request::Workspace { id } => {
