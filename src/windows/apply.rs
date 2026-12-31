@@ -169,10 +169,16 @@ impl Wayluck {
             Change::Outline(_, OutlineChange::Place(scene, _)) if !scene_exists(scene) => {
                 return Err("a scene in it is gone");
             }
-            Change::Outline(_, OutlineChange::Place(_, rect))
-                if rect.size.w <= 0 || rect.size.h <= 0 =>
-            {
+            Change::Outline(
+                _,
+                OutlineChange::Place(_, rect)
+                | OutlineChange::StartFrom(rect)
+                | OutlineChange::LeaveTo(rect),
+            ) if rect.size.w <= 0 || rect.size.h <= 0 => {
                 return Err("a size isn't positive");
+            }
+            Change::Outline(id, OutlineChange::StartFrom(_)) if !outline_placed(changes, *id) => {
+                return Err("an outline starting from somewhere isn't placed");
             }
             Change::Workspace(id, _) if !self.workspaces.exists(*id) => {
                 return Err("a workspace in it is gone");
@@ -273,6 +279,16 @@ impl Wayluck {
                 Change::Window(id, WindowChange::Hide) => self.hide(id),
                 Change::Window(id, WindowChange::LeaveTo(to)) => {
                     self.leave_to(id, to, instant(&changes, id), now);
+                }
+                Change::Outline(id, OutlineChange::Place(scene, rect)) => {
+                    let setting = self.outline_animation(id, &changes);
+                    let start = outline_start(&changes, id);
+                    self.outlines.place(id, scene, rect, start, setting, now);
+                }
+                Change::Outline(id, OutlineChange::Hide) => self.outlines.take_out(id),
+                Change::Outline(id, OutlineChange::LeaveTo(to)) => {
+                    let setting = self.outline_animation(id, &changes);
+                    self.outlines.leave_to(id, to, setting, now);
                 }
                 Change::Output(id, OutputChange::Show(scene)) => {
                     if let Some(output) = self.outputs.get(id).cloned() {
@@ -385,6 +401,12 @@ impl Wayluck {
         self.windows.animations.insert(id, animation);
     }
 
+    fn outline_animation(&self, id: OutlineId, changes: &[Change]) -> Option<Setting> {
+        let instant = (changes.iter())
+            .any(|c| matches!(*c, Change::Outline(o, OutlineChange::Instant) if o == id));
+        self.windows.default_animation().filter(|_| !instant)
+    }
+
     fn hide(&mut self, id: WindowId) {
         self.scenes.take_out(id);
         self.windows.placed.remove(&id);
@@ -490,6 +512,17 @@ impl Wayluck {
 fn placed(changes: &[Change], id: WindowId) -> Option<Rectangle<i32, Logical>> {
     changes.iter().find_map(|c| match *c {
         Change::Window(w, WindowChange::Place(_, rect)) if w == id => Some(rect),
+        _ => None,
+    })
+}
+
+fn outline_placed(changes: &[Change], id: OutlineId) -> bool {
+    (changes.iter()).any(|c| matches!(*c, Change::Outline(o, OutlineChange::Place(..)) if o == id))
+}
+
+fn outline_start(changes: &[Change], id: OutlineId) -> Option<Rectangle<i32, Logical>> {
+    changes.iter().find_map(|c| match *c {
+        Change::Outline(o, OutlineChange::StartFrom(rect)) if o == id => Some(rect),
         _ => None,
     })
 }

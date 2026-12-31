@@ -486,7 +486,8 @@
 
   <interface name="wayluck_wm_outline_v1" version="1">
     <description summary="a line around a part of a scene">
-      Drawn along the inside of a rectangle, below the scene's windows.
+      Drawn along the inside of a rectangle, below the scene's windows. It
+      animates as the effects say, as windows do.
     </description>
 
     <request name="destroy" type="destructor">
@@ -509,6 +510,33 @@
     <request name="hide">
       <description summary="take it out of its scene"/>
       <arg name="transaction" type="object" interface="wayluck_wm_transaction_v1"/>
+    </request>
+
+    <request name="instant">
+      <description summary="if this transaction places it, it isn't animated"/>
+      <arg name="transaction" type="object" interface="wayluck_wm_transaction_v1"/>
+    </request>
+
+    <request name="start_from">
+      <description summary="where it starts, placed in this transaction">
+        As a window's.
+      </description>
+      <arg name="transaction" type="object" interface="wayluck_wm_transaction_v1"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </request>
+
+    <request name="leave_to">
+      <description summary="hide it, drawn moving away">
+        As a window's.
+      </description>
+      <arg name="transaction" type="object" interface="wayluck_wm_transaction_v1"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
     </request>
 
     <request name="line">
@@ -958,7 +986,7 @@
     <request name="commit"/>
 
     <request name="instant">
-      <description summary="no window this transaction places is animated">
+      <description summary="nothing this transaction places is animated">
         Each is drawn where it's placed at once, stopping if it was on its
         way.
       </description>

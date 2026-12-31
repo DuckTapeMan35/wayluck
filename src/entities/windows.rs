@@ -263,6 +263,10 @@ impl Windows {
         setting.moves().then_some(setting)
     }
 
+    pub fn default_animation(&self) -> Option<Setting> {
+        self.animation.clone().filter(Setting::moves)
+    }
+
     pub fn animation_ids(&mut self, id: WindowId) -> Option<&mut ClipIds> {
         self.animations.get_mut(&id).map(|a| &mut a.ids)
     }

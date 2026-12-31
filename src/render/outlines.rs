@@ -4,11 +4,13 @@ use super::{
 };
 use crate::entities::{SceneId, outlines::Outlines};
 use smithay::backend::renderer::{element::Kind, gles::element::PixelShaderElement};
+use std::time::Instant;
 
 pub fn elements<R: AsGles>(
     renderer: &mut R,
     outlines: &mut Outlines,
     scene: SceneId,
+    now: Instant,
 ) -> Vec<Element<R>> {
     let ids = outlines.in_scene(scene);
     if ids.is_empty() {
@@ -22,7 +24,7 @@ pub fn elements<R: AsGles>(
         let Some(outline) = outlines.get_mut(id) else {
             continue;
         };
-        let Some(new) = outline.to_draw() else {
+        let Some(new) = outline.to_draw(now) else {
             continue;
         };
         let Some((area, uniforms)) = new.drawn() else {

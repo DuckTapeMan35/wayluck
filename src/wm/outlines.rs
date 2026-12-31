@@ -42,6 +42,27 @@ impl Dispatch<WayluckWmOutlineV1, OutlineId> for Wayluck {
                 (transaction, OutlineChange::Place(scene_of(&scene), rect))
             }
             Request::Hide { transaction } => (transaction, OutlineChange::Hide),
+            Request::Instant { transaction } => (transaction, OutlineChange::Instant),
+            Request::StartFrom {
+                transaction,
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let from = Rectangle::new((x, y).into(), (width, height).into());
+                (transaction, OutlineChange::StartFrom(from))
+            }
+            Request::LeaveTo {
+                transaction,
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let to = Rectangle::new((x, y).into(), (width, height).into());
+                (transaction, OutlineChange::LeaveTo(to))
+            }
             Request::Line {
                 transaction,
                 width,

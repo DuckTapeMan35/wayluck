@@ -170,7 +170,12 @@ where
         elements.extend(outline_elements(renderer, scene));
     }
     if let Some(scene) = state.scenes.on(output) {
-        elements.extend(outlines::elements(renderer, &mut state.outlines, scene));
+        elements.extend(outlines::elements(
+            renderer,
+            &mut state.outlines,
+            scene,
+            frame.now,
+        ));
     }
 
     if let Some(from) = &layers_from {
@@ -629,7 +634,8 @@ pub fn frame_done(state: &mut Wayluck, output: &Output) {
     }
     drop(map);
     state.popups.cleanup();
-    if state.windows.animations_going(Instant::now()) {
+    let now = Instant::now();
+    if state.windows.animations_going(now) | state.outlines.animations_going(now) {
         state.queue_redraw();
     }
 

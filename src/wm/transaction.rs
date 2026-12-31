@@ -5,6 +5,7 @@ use super::protocol::{
 };
 use crate::{
     Wayluck,
+    entities::outlines::OutlineChange,
     render::{blur::Mode, shadow::Spec},
     windows::{Change, Curve, Setting, Spring, WindowChange},
 };
@@ -88,17 +89,18 @@ fn commit(state: &mut Wayluck, transaction: &WayluckWmTransactionV1, data: &Tran
     pending.committed = true;
     let mut changes = std::mem::take(&mut pending.changes);
     if pending.instant {
-        let placed: Vec<_> = (changes.iter())
+        let instant: Vec<_> = (changes.iter())
             .filter_map(|c| match c {
-                Change::Window(id, WindowChange::Place(..) | WindowChange::LeaveTo(_)) => Some(*id),
+                Change::Window(id, WindowChange::Place(..) | WindowChange::LeaveTo(_)) => {
+                    Some(Change::Window(*id, WindowChange::Instant))
+                }
+                Change::Outline(id, OutlineChange::Place(..) | OutlineChange::LeaveTo(_)) => {
+                    Some(Change::Outline(*id, OutlineChange::Instant))
+                }
                 _ => None,
             })
             .collect();
-        changes.extend(
-            placed
-                .into_iter()
-                .map(|id| Change::Window(id, WindowChange::Instant)),
-        );
+        changes.extend(instant);
     }
     drop(pending);
     let result = if state.wm.manager.as_ref() == Some(&data.manager) {

@@ -43,6 +43,8 @@ use protocol::{
     wayluck_wm_workspace_v1::{self, WayluckWmWorkspaceV1},
 };
 
+pub type Outline = WayluckWmOutlineV1;
+pub type Transaction = WayluckWmTransactionV1;
 pub type Placing = (u32, (i32, i32, i32, i32), bool);
 
 type Build = Box<dyn FnOnce(&WayluckWmTransactionV1) + Send>;
@@ -367,6 +369,10 @@ impl Wm {
                 tx.instant();
             }
         });
+    }
+
+    pub fn scene(&self) -> &WayluckWmSceneV1 {
+        &self.scene
     }
 
     pub fn outline(&self) -> WayluckWmOutlineV1 {
