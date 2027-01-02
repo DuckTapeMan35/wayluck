@@ -1,6 +1,3 @@
-//! Windows drawn moving to where the window manager places them: where
-//! they're on their way, and what's on screen meanwhile.
-
 mod harness;
 
 use harness::{
@@ -368,7 +365,7 @@ fn a_leaving_window_is_drawn_moving_away_then_gone() {
     let mut session = Session::start();
     let (wm, _window, id) = placed_window(&mut session);
     wm.set_curve(1000, LINEAR);
-    wm.leave_to(id, ELSEWHERE);
+    wm.leave_to(id, ELSEWHERE, false);
     wait_for(|| animating(&mut session, "victim"), "it to move");
     assert_eq!(
         session.command("windows"),
@@ -399,7 +396,7 @@ fn placed_again_while_leaving_it_turns_around_wherever_it_would_start() {
     let mut session = Session::start();
     let (wm, _window, id) = placed_window(&mut session);
     wm.set_curve(60_000, LINEAR);
-    wm.leave_to(id, OUTSIDE);
+    wm.leave_to(id, OUTSIDE, false);
     wait_for(|| animating(&mut session, "victim"), "it to move");
     std::thread::sleep(Duration::from_millis(300));
     let before = animating(&mut session, "victim").unwrap();
@@ -413,7 +410,7 @@ fn placed_again_while_leaving_it_turns_around_wherever_it_would_start() {
 fn without_an_animation_set_a_leaving_window_is_hidden_at_once() {
     let mut session = Session::start();
     let (wm, _window, id) = placed_window(&mut session);
-    wm.leave_to(id, ELSEWHERE);
+    wm.leave_to(id, ELSEWHERE, false);
     wait_for(
         || session.command("windows").is_empty().then_some(()),
         "it to be hidden",
@@ -425,4 +422,23 @@ fn without_an_animation_set_a_leaving_window_is_hidden_at_once() {
         GREEN,
         "still drawn"
     );
+}
+
+#[test]
+fn a_leaving_window_is_drawn_above_or_below_the_others() {
+    let mut session = Session::start();
+    let (wm, _window, id) = placed_window(&mut session);
+    let _other = Window::titled(&session, 0xffff0000, "other");
+    let other = wm.window("other").id;
+    wm.place(other, PLACE, false, None);
+    session.window("other");
+    wm.set_curve(60_000, LINEAR);
+    let middle = || screenshot(&session).at(PLACE.0 + 200, PLACE.1 + 150);
+
+    wm.leave_to(id, ELSEWHERE, true);
+    wait_for(|| (middle() == GREEN).then_some(()), "it to be above");
+    wm.place(id, PLACE, true, None);
+    wm.leave_to(id, ELSEWHERE, false);
+    wait_for(|| (middle() == 0xff0000).then_some(()), "it to be below");
+    assert_eq!(wm.failed(), 0);
 }

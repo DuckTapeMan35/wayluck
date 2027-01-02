@@ -1,11 +1,3 @@
-//! Windows drawn moving: from where they were drawn (or where the window
-//! manager says they start) to where it placed them, either over a while
-//! along a curve (how far along at each time, as the window manager
-//! sampled it), or pulled there by a spring (until they settle, keeping
-//! their speed when placed elsewhere on their way). Its client draws at the
-//! new size at once; what it draws is stretched to the rectangle it's drawn
-//! in meanwhile.
-
 use crate::render::rounded::ClipIds;
 use smithay::utils::{Logical, Rectangle};
 use std::time::{Duration, Instant};

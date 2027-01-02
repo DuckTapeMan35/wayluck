@@ -91,7 +91,7 @@ fn commit(state: &mut Wayluck, transaction: &WayluckWmTransactionV1, data: &Tran
     if pending.instant {
         let instant: Vec<_> = (changes.iter())
             .filter_map(|c| match c {
-                Change::Window(id, WindowChange::Place(..) | WindowChange::LeaveTo(_)) => {
+                Change::Window(id, WindowChange::Place(..) | WindowChange::LeaveTo(..)) => {
                     Some(Change::Window(*id, WindowChange::Instant))
                 }
                 Change::Outline(id, OutlineChange::Place(..) | OutlineChange::LeaveTo(_)) => {

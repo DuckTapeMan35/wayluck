@@ -391,8 +391,8 @@ impl Wm {
         self.conn.flush().unwrap();
     }
 
-    pub fn leave_to(&self, id: u32, (x, y, w, h): (i32, i32, i32, i32)) {
-        self.send(|tx| self.proxy(id).leave_to(tx, x, y, w, h));
+    pub fn leave_to(&self, id: u32, (x, y, w, h): (i32, i32, i32, i32), above: bool) {
+        self.send(|tx| self.proxy(id).leave_to(tx, x, y, w, h, above.into()));
     }
 
     pub fn start_from_unplaced(&self, id: u32) {

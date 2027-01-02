@@ -24,7 +24,8 @@ impl SceneId {
 #[derive(Default)]
 pub struct Scene {
     pub size: Size<i32, Logical>,
-    leaving: Vec<WindowId>,
+    /// Above the others, or below.
+    leaving: Vec<(WindowId, bool)>,
     stack: Vec<(WindowId, Point<i32, Logical>)>,
 }
 
@@ -33,8 +34,18 @@ impl Scene {
         self.stack.iter().copied()
     }
 
-    pub fn leaving(&self) -> impl DoubleEndedIterator<Item = WindowId> + '_ {
-        self.leaving.iter().copied()
+    /// Bottom to top; those leaving are nowhere but on their way.
+    pub fn drawn(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = (WindowId, Option<Point<i32, Logical>>)> {
+        let leaving = |above| {
+            (self.leaving.iter())
+                .filter(move |(_, a)| *a == above)
+                .map(|(w, _)| (*w, None))
+        };
+        leaving(false)
+            .chain(self.stack.iter().map(|(w, at)| (*w, Some(*at))))
+            .chain(leaving(true))
     }
 }
 
@@ -52,7 +63,9 @@ impl Scenes {
 
     fn remove(&mut self, id: SceneId) {
         if let Some(scene) = self.by_id.remove(&id) {
-            for window in scene.stack.iter().map(|(w, _)| w).chain(&scene.leaving) {
+            for window in
+                (scene.stack.iter().map(|(w, _)| w)).chain(scene.leaving.iter().map(|(w, _)| w))
+            {
                 self.of.remove(window);
             }
         }
@@ -87,26 +100,26 @@ impl Scenes {
             && let Some(s) = self.by_id.get_mut(&scene)
         {
             s.stack.retain(|(w, _)| *w != window);
-            s.leaving.retain(|w| *w != window);
+            s.leaving.retain(|(w, _)| *w != window);
         }
     }
 
-    pub fn leave(&mut self, window: WindowId) {
+    pub fn leave(&mut self, window: WindowId, above: bool) {
         if let Some(scene) = self.of.get(&window)
             && let Some(s) = self.by_id.get_mut(scene)
         {
             s.stack.retain(|(w, _)| *w != window);
-            s.leaving.push(window);
+            s.leaving.push((window, above));
         }
     }
 
     pub fn is_leaving(&self, scene: SceneId, window: WindowId) -> bool {
-        (self.by_id.get(&scene)).is_some_and(|s| s.leaving.contains(&window))
+        (self.by_id.get(&scene)).is_some_and(|s| s.leaving.iter().any(|(w, _)| *w == window))
     }
 
     pub fn take_out_gone(&mut self, going: impl Fn(WindowId) -> bool) {
         for scene in self.by_id.values_mut() {
-            scene.leaving.retain(|w| {
+            scene.leaving.retain(|(w, _)| {
                 let stays = going(*w);
                 if !stays {
                     self.of.remove(w);

@@ -429,9 +429,10 @@ impl Dispatch<WayluckWmWindowV1, WindowId> for Wayluck {
                 y,
                 width,
                 height,
+                above,
             } => {
                 let to = Rectangle::new((x, y).into(), (width, height).into());
-                (transaction, WindowChange::LeaveTo(to))
+                (transaction, WindowChange::LeaveTo(to, above != 0))
             }
         };
         add(&transaction, Change::Window(id, change));

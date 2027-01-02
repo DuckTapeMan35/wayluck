@@ -149,20 +149,13 @@ where
     }
 
     let shown: Vec<_> = (state.scenes.shown_on(output))
-        .map(|scene| scene.windows().rev().collect())
+        .map(|scene| scene.drawn().rev().collect())
         .unwrap_or_default();
     for (id, at) in shown {
-        let drawing = (&mut elements, &mut blurred);
-        scene_window_elements(state, renderer, &frame, id, at, drawing);
-    }
-
-    let leaving: Vec<_> = (state.scenes.shown_on(output))
-        .map(|scene| scene.leaving().rev().collect())
-        .unwrap_or_default();
-    for id in leaving {
-        if let Some(rect) = state.windows.animated_at(id, frame.now) {
+        let moving = state.windows.animated_at(id, frame.now).map(|r| r.loc);
+        if let Some(at) = moving.or(at) {
             let drawing = (&mut elements, &mut blurred);
-            scene_window_elements(state, renderer, &frame, id, rect.loc, drawing);
+            scene_window_elements(state, renderer, &frame, id, at, drawing);
         }
     }
 
